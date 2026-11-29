@@ -16,6 +16,12 @@ cd ~/ugv_ws
 bash start_rover.sh --build
 ```
 
+The daily launch now also starts the marker EKF, which owns `map -> odom`.
+Stop an old standalone marker EKF before restarting; do not start another one.
+The field rover is labelled **FUSED**. **Apply saved start here** resets the EKF
+and field alignment together. See the
+[localization guide](src/l2s2_localisation/README.md#ekf-field-position-and-transforms).
+
 This starts the existing container if necessary, builds the project packages,
 and launches the motor interface, sensor feedback, odometry, IMU filter, LD19,
 robot transforms, USB and OAK cameras, Vizanti, the improved depth/LiDAR
@@ -24,17 +30,32 @@ Leave this terminal open. Ctrl+C stops this foreground ROS session; the containe
 remains running. This does not install a service that launches ROS at boot or on
 every `docker start`.
 
-Odometry now defaults to LiDAR/wheel/IMU fusion, with conservative wheel weighting
-and no wheel-turn calibration required. Build RF2O once with `--build`. Use
-`odometry:=legacy` for the previous estimator. See the
+Odometry defaults to wheel speed and IMU yaw rate. RF2O runs for comparison;
+use `odometry:=lidar` to fuse its estimates into `/odom` or `odometry:=legacy`
+for the original estimator. See the
 [odometry guide](src/ugv_main/ugv_bringup/ODOMETRY.md) for topics, diagnostics,
 limitations, and isolated synthetic tests.
 
-Vizanti now opens a **3D rover and depth** view. The floor grid is 1 m, green
-axes mark the odometry starting point, and the rover outline follows `/odom`.
+Vizanti opens a **3D rover and depth** view over a scaled **RoboCup football field**,
+with the same pitch available in 2D. Edit `start_x_m`, `start_y_m`, and
+`start_heading_deg` in
+[`football_field.yaml`](src/ugv_main/ugv_bringup/param/football_field.yaml), or use
+**Football Field → Save & apply start** in Vizanti. The default is the left
+penalty mark, `(-3.2, 0, 0°)`, facing the centre. Start edits need no rebuild.
+See the [field and starting-position guide](src/ugv_main/ugv_bringup/FOOTBALL_FIELD.md).
+Both field views also show IDs 2 and 3 at the centre-circle edges with **AprilTag
+measured ground ranges**. The detected inner square is 14 cm, not the 30 cm
+outer pattern. Edit the size in
+[`marker_ranges.yaml`](src/l2s2_localisation/config/marker_ranges.yaml) and tag
+positions in [`marker_map.yaml`](src/l2s2_localisation/config/marker_map.yaml).
+See the [distance overlay guide](src/l2s2_localisation/README.md).
+The workspace includes the same USB camera driver version (0.8.1) with its
+microsecond timestamp conversion corrected. This prevents fresh marker images
+from being rejected as a second old. The normal build includes the patched
+driver; the system installation under `/opt/ros/humble` is left unchanged.
 Drag to orbit, scroll to zoom, or select **Follow rover**. **Back to 2D** and the
 **3D** toolbar button switch views. The blue trail records motion since opening
-the view; numeric x/y/yaw remain relative to the odometry origin. The rover is a
+the view; numeric x/y/yaw use field coordinates after start alignment. The rover is a
 schematic body/wheel outline, not a loaded CAD mesh.
 
 The shared WLS metric depth is projected using `/wls_filtered/camera_info` and transformed
@@ -50,12 +71,14 @@ Use `depth_3d:=false` to disable projection. Restart the rover session and reloa
 Vizanti after building; existing saved dashboards receive the new widget.
 
 Advanced avoidance is available as an opt-in package. See the
-[controller guide](src/obstacle_avoidance_adv/README.md) for preview/motor modes,
-start/stop services, configuration and validation limits. It follows an 8 m
-mission route, stops before an obstacle, makes two gyro-controlled 90 degree
-turns around a sidestep, passes 1 m, then drives diagonally to the original goal.
-`avoidance:=true` starts it in IDLE with
-private preview commands; `avoidance_drive:=true` explicitly selects motor output.
+[standalone controller guide](src/obstacle_avoidance_adv/README.md) for the
+forward-distance mission. `avoidance:=true` starts it in IDLE with private
+preview commands; `avoidance_drive:=true` explicitly selects motor output.
+
+For curling, use `curling:=true target_run:=1` with a target number from 1 to 5.
+Add `curling_drive:=true` to enable motor output, then call
+`/curling_controller/start` to begin. See the [curling controller guide](src/l2s3_curling/CONTROLLER.md)
+for localization, obstacle handling, and the Vizanti displays.
 
 On later runs without source changes:
 

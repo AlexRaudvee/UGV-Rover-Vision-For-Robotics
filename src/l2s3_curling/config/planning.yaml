@@ -1,0 +1,14 @@
+# Grid path planner (planning_controller), used together with controller.yaml.
+# The reactive controller ignores these. Floats must keep their decimal point.
+curling_controller:
+  ros__parameters:
+    grid_resolution: 0.05        # Cell size, m. Gaps narrower than about 0.30-0.36 m may be missed.
+    grid_memory_s: 5.0           # Remember LiDAR obstacles this long; wheel/gyro drift only matters over this window.
+    grid_drift_margin: 0.04      # Extra clearance for drift of remembered points.
+    grid_soft_clearance: 0.45    # Routes prefer to keep the rover centre this far from obstacles.
+    grid_pad: 1.2                # The grid reaches this far beyond the rover and the goal.
+    grid_max_cells: 60000        # Coarser cells beyond this, to bound planning time.
+    grid_replan_s: 1.0           # Replan at least this often (and when a new scan blocks the route).
+    grid_lookahead: 0.35         # Steer for the route point this far ahead.
+    grid_turn_in_place: 0.5      # Radians; larger heading errors turn on the spot first.
+    grid_heuristic_weight: 1.3   # A* weight; above 1 plans faster for a slightly longer route.
