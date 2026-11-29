@@ -3,9 +3,12 @@ from collections import deque
 from dataclasses import fields
 import json
 import math
+import os
+import socket
 import time
 import numpy as np
 import rclpy
+from ament_index_python.packages import get_package_prefix
 from geometry_msgs.msg import PoseStamped,PoseWithCovarianceStamped,Twist
 from nav_msgs.msg import Odometry,Path
 from rcl_interfaces.msg import ParameterDescriptor
@@ -18,7 +21,8 @@ from std_srvs.srv import Trigger
 from tf2_ros import Buffer,TransformListener,TransformException
 from tf2_sensor_msgs.tf2_sensor_msgs import transform_points
 from .path_plan import TARGETS
-from .planner import Controller,Settings,Scan,View,wrap,rotation,relative_pose,ekf_goal_guidance,turn_direction_mismatch
+from .planner import (Controller,Settings,Scan,View,wrap,rotation,relative_pose,ekf_goal_guidance,
+                      turn_direction_mismatch,final_uncertainty_reason,second_search_reason)
 from .motion import MotionLimiter
 from .visualization import motion_intent
 from .decision_log import CAMERA_TOPICS, DecisionLog
@@ -32,6 +36,28 @@ class ScanUnavailable(ValueError):
     """LiDAR input is unavailable and may recover without restarting the mission."""
 
 
+def music_configuration():
+    """Find the host helper, including from a separately launched controller."""
+    port = os.environ.get('ROVER_MUSIC_PORT', '')
+    if port:
+        return port, os.environ.get('ROVER_MUSIC_TOKEN', ''), float(os.environ.get('ROVER_MUSIC_DELAY', '0'))
+    try:
+        prefix = get_package_prefix('l2s3_curling')
+    except LookupError:
+        return '', '', 0.
+    workspace = os.path.dirname(os.path.dirname(prefix))
+    path = os.path.join(workspace, 'run_logs', '.rover_music.json')
+    try:
+        with open(path, encoding='utf-8') as stream:
+            config = json.load(stream)
+    except FileNotFoundError:
+        return '', '', 0.
+    port, token, delay = int(config['port']), config['token'], float(config['delay'])
+    if not 1 <= port <= 65535 or not isinstance(token, str) or not token or not math.isfinite(delay) or delay < 0:
+        raise ValueError('Invalid rover music configuration')
+    return str(port), token, delay
+
+
 class CurlingControllerNode(Node):
     def __init__(self):
         super().__init__('curling_controller')
@@ -42,7 +68,7 @@ class CurlingControllerNode(Node):
                       command_topic='/curling_controller/cmd_vel',base_frame='base_footprint',
                       input_timeout=1.5,scan_memory_s=.30,control_rate=20.,
                       linear_acceleration=.5,resume_clear_time=.2,decision_log_dir='',
-                      relocalize_distance_m=1.0,relocalize_position_std_m=.20,
+                      relocalize_distance_m=1.0,relocalize_position_std_m=.05,
                       relocalize_heading_std_deg=8.,relocalize_marker_age_s=1.5,
                       relocalize_duration_s=8.)
         for key,value in defaults.items():self.declare_parameter(key,value,ParameterDescriptor(read_only=True))
@@ -71,6 +97,7 @@ class CurlingControllerNode(Node):
         self.readiness='Waiting for LiDAR, gyro and odometry';self.view=None
         self.scan_hold = False
         self.direction_mismatch_since=None
+        self.last_quiet=-math.inf
         # Observe the EKF separately: these messages never overwrite self.pose.
         self.latest_ekf_pose=None;self.ekf_received=None
         self.field_reference=None;self.field_received=None
@@ -83,6 +110,10 @@ class CurlingControllerNode(Node):
                                     target_run=target_run,target_name=self.target_name)
         self.local_started_at=None;self.last_visualization=0.
         self.arrival=None
+        self.music_port, self.music_token, self.music_delay = music_configuration()
+        self.music_playing = False
+        self.music_until = None
+        self.music_last_check = 0.
         self.marker_state = None
         self.relocalization = None
         self.relocalization_result = None
@@ -182,6 +213,11 @@ class CurlingControllerNode(Node):
                 or self.controller.backoff_start is not None
                 or distance > self.value('relocalize_distance_m')):
             return
+        return self.begin_relocalization(report, distance, now, 'final_approach')
+
+    def begin_relocalization(self, report, distance, now, purpose, why=''):
+        """Stop the chassis and lease the pan camera for one map-guided marker search."""
+        state = self.controller.state
         marker_state = self.recent_marker_state(report, now)
         marker_age, stamps = marker_state if marker_state is not None else (None, {})
         stamp = self.now()
@@ -193,13 +229,15 @@ class CurlingControllerNode(Node):
         tag_suffix = label.rsplit(':', 1)[-1]
         self.relocalization = dict(resume_state=state, start_monotonic=now, start_stamp_s=stamp,
                                    deadline=now+duration, accepted_tags=set(), camera_actions=[],
-                                   before=self.relocalization_pose(report))
-        self.controller.change('RELOCALIZE', now, 'Stopped for camera relocalization')
+                                   before=self.relocalization_pose(report), purpose=purpose, why=why)
+        self.controller.change('RELOCALIZE', now, 'Stopped for camera relocalization' +
+                               (f' (second search: {why})' if why else ''))
         self.motion.reset()
         self.send(0., 0.)
         self.camera_search.publish(String(data=json.dumps(dict(deadline_s=stamp+duration,
             marker_id=int(tag_suffix) if tag_suffix.isascii() and tag_suffix.isdecimal() else None))))
-        self.get_logger().info('RELOCALIZE started '+json.dumps(dict(state=state, distance_m=distance,
+        self.get_logger().info('RELOCALIZE started '+json.dumps(dict(purpose=purpose, why=why or None,
+            state=state, distance_m=distance,
             duration_s=duration, marker_age_s=marker_age, last_marker=label or None,
             recent_tags=recent_tags, recent_tag_window_s=marker_window,
             before=self.relocalization['before'])))
@@ -223,7 +261,8 @@ class CurlingControllerNode(Node):
         self.camera_search.publish(String(data='{"deadline_s":0}'))
         after = self.relocalization_pose(report)
         before = attempt['before']
-        self.relocalization_result = dict(outcome=outcome, elapsed_s=now-attempt['start_monotonic'],
+        self.relocalization_result = dict(outcome=outcome, purpose=attempt['purpose'], why=attempt['why'] or None,
+            elapsed_s=now-attempt['start_monotonic'],
             accepted_tags=sorted(attempt['accepted_tags']), camera_actions=attempt['camera_actions'], before=before, after=after,
             position_shift_m=math.dist(before['position_m'], after['position_m']) if after else None)
         self.get_logger().info('RELOCALIZE ended '+json.dumps(self.relocalization_result))
@@ -474,6 +513,28 @@ class CurlingControllerNode(Node):
         self.view=View(scans,self.pose,self.controller.cfg,now-stamp)
         return self.view
 
+    def music_request(self, action):
+        if not self.music_port:
+            return
+        with socket.create_connection(('127.0.0.1', int(self.music_port)), timeout=1.) as connection:
+            connection.sendall(f'{self.music_token} {action}\n'.encode())
+            reply = connection.recv(1024).decode().strip()
+        if reply == 'ok':
+            return 0.
+        if action == 'start' and reply.startswith('ok '):
+            return float(reply[3:])
+        else:
+            raise ValueError('Music playback: ' + reply)
+
+    def stop_music(self):
+        if self.music_playing:
+            self.music_playing = False
+            self.music_until = None
+            try:
+                self.music_request('stop')
+            except (OSError, ValueError) as error:
+                self.get_logger().warning('Could not stop music: ' + str(error))
+
     def start(self,request,response):
         if self.controller.active:
             response.success=False;response.message='Mission already active';return response
@@ -500,6 +561,11 @@ class CurlingControllerNode(Node):
             self.navigation_status=dict(ready=False,reason='Waiting for timestamp-matched EKF and wheel/gyro poses',
                                         goal_map_m=self.goal_map.tolist(),target_run=target_run,
                                         target_name=self.target_name)
+            if self.music_port:
+                self.music_playing = True
+                elapsed = self.music_request('start')
+                self.music_until = time.monotonic() + max(0., self.music_delay - elapsed)
+                self.music_last_check = time.monotonic()
             self.history.append((self.now(),self.pose.copy()));self.controller.start(self.pose,time.monotonic())
             self.local_started_at=self.now()
             # Initial visualisation uses the assumed start; motion still waits for an EKF match.
@@ -513,12 +579,14 @@ class CurlingControllerNode(Node):
             response.success=True;response.message=('Mission started; '+self.target_name+
                 '; EKF goal guidance and gyro bypass turns; output: '+self.value('command_topic'))
             if self.value('command_topic')!='/cmd_vel':response.message+=' (preview only)'
-        except (ValueError,TransformException) as error:
+        except (ValueError,TransformException,OSError) as error:
+            self.stop_music()
             response.success=False;response.message=str(error);self.controller.reason='Start rejected: '+str(error)
         return response
 
     def stop(self,request,response):
         self.controller.stop();self.motion.reset();self.send(0.,0.)
+        self.stop_music()
         self.end_relocalization('operator_stop', time.monotonic(), resume=False)
         self.navigation_anchor=None
         self.navigation_status.update(ready=False,reason='Mission stopped')
@@ -647,6 +715,23 @@ class CurlingControllerNode(Node):
     def tick(self):
         now=time.monotonic();self.history.append((self.now(),self.pose.copy()))
         active=self.controller.active
+        if active and self.music_playing and now - self.music_last_check >= 1.:
+            self.music_last_check = now
+            try:
+                self.music_request('status')
+            except (OSError, ValueError) as error:
+                self.controller.fail('Music playback stopped: ' + str(error))
+                self.send(0.,0.);self.motion.reset();self.stop_music()
+                active = False
+        if active and self.music_until is not None:
+            if now < self.music_until:
+                self.send(0.,0.)
+                self.publish_status(now)
+                return
+            self.music_until = None
+            # The initial wait is not driving time for the planner's timers.
+            self.controller.started = self.controller.entered = now
+            self.controller.progress_at = self.controller.best_improved_at = now
         try:
             report=None;arrived=False;arrival_distance=None
             if active:
@@ -661,6 +746,14 @@ class CurlingControllerNode(Node):
                 # Let an in-progress search finish before acting on a single correction.
                 awaiting_final_search = (self.relocalization_result is None and
                     arrival_distance <= self.value('relocalize_distance_m'))
+                if self.relocalization is None and not awaiting_final_search and self.controller.active:
+                    # One marker leaves the pose uncertain (rotation about it): search once more
+                    # before finishing on it. Arrival follows that search regardless.
+                    why=second_search_reason(arrival_distance,self.controller.cfg.goal_tolerance_m,report,
+                        self.relocalization_result,self.value('relocalize_position_std_m'),
+                        self.value('relocalize_heading_std_deg'))
+                    if why:
+                        self.begin_relocalization(report,arrival_distance,now,'second_search',why)
                 arrived=(self.relocalization is None and not awaiting_final_search and
                          self.controller.finish_if_at_goal(arrival_distance,now,'FUSED'))
                 if arrived:
@@ -671,7 +764,10 @@ class CurlingControllerNode(Node):
                         goal_map_m=self.goal_map.tolist(),distance_m=arrival_distance,
                         tolerance_m=self.controller.cfg.goal_tolerance_m,stamp_s=report['stamp_s'],
                         sigma_position_m=report['sigma_position_m'],sigma_heading_deg=report['sigma_heading_deg'],
-                        uncertainty_warning=report['uncertainty_reason'])
+                        uncertainty_warning=report['uncertainty_reason'],
+                        final_uncertainty_warning=final_uncertainty_reason(report,
+                            self.value('relocalize_position_std_m'),self.value('relocalize_heading_std_deg')),
+                        last_search=(self.relocalization_result or {}).get('purpose'))
                     self.navigation_status.update(ready=True,reason=self.controller.reason,
                         distance_to_goal_m=arrival_distance,arrival_source='FUSED',
                         pose_map=self.arrival['pose_map'],goal_map_m=self.goal_map.tolist())
@@ -714,7 +810,10 @@ class CurlingControllerNode(Node):
                                 f'{self.last_sent[1]:+.2f} rad/s, gyro {self.gyro_rate:+.2f} rad/s; '
                                 'check motor/IMU sign')
                     else:self.direction_mismatch_since=None
-                    if now-self.controller.progress_at>20 and max(abs(x) for x in self.last_sent)>.1:
+                    # Count only time spent commanding motion: after a long wait in STOP the
+                    # first command used to fault at once (run 3).
+                    if max(abs(x) for x in self.last_sent)<=.1:self.last_quiet=now
+                    if now-max(self.controller.progress_at,self.last_quiet)>20 and max(abs(x) for x in self.last_sent)>.1:
                         v,w=self.controller.fail('Commanded motion made no measured progress')
                     self.send(*self.motion.update(v,w,now))
                     self.log_decision(decision_state, self.controller.decision, self.now())
@@ -739,15 +838,20 @@ class CurlingControllerNode(Node):
                     self.end_relocalization('timeout', now)
                     self.hold_since = now
                     self.waiting_after_relocalization = True
+        if self.music_playing and not self.controller.active:
+            self.stop_music()
         # Smooth diagnostic overlays without increasing the verbose status-log frequency.
         if now-self.last_visualization>.1:
             self.last_visualization=now
             visualization=self.motion_visualization()
             self.visualization_pub.publish(String(data=json.dumps(visualization)))
             self.publish_motion_path(visualization)
+        self.publish_status(now)
+
+    def publish_status(self, now):
         if now-self.last_status>.5:
             self.last_status=now
-            self.status.publish(String(data=json.dumps(dict(state=self.controller.state,reason=self.controller.reason,
+            self.status.publish(String(data=json.dumps(dict(state=self.controller.state,reason=('Waiting for music delay' if self.music_until is not None else self.controller.reason),
                 readiness=self.readiness,side='right' if self.controller.side<0 else 'left' if self.controller.side>0 else None,
                 passed_obstacles=self.controller.passes,command_topic=self.value('command_topic'),
                 command_velocity=list(self.last_sent),motion_status=self.motion.status,route_position_m=self.pose[:2].tolist(),
@@ -769,6 +873,7 @@ def main(args=None):
     except KeyboardInterrupt:pass
     finally:
         if node.controller.active:node.send(0.,0.)
+        node.stop_music()
         node.end_relocalization('shutdown', time.monotonic(), resume=False)
         if node.decision_log is not None:node.decision_log.close()
         node.destroy_node();rclpy.try_shutdown()

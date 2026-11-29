@@ -57,6 +57,17 @@ def relative_motion(previous, current):
     return c * ddx + s * ddy, -s * ddx + c * ddy, wrap(current[2] - previous[2])
 
 
+def yaw_rate(history, stamp, window=0.1):
+    """Odometry yaw rate (rad/s) around an image time, or None without odometry there.
+
+    `history.at(t)` returns an interpolated (x, y, yaw) odometry pose or None.
+    """
+    before, after = history.at(stamp - window / 2), history.at(stamp + window / 2)
+    if before is None or after is None:
+        return None
+    return wrap(after[2] - before[2]) / window
+
+
 def map_to_odom(map_pose, odom_pose):
     """map <- odom from two robot poses at the SAME acquisition timestamp."""
     heading = wrap(map_pose[2] - odom_pose[2])
@@ -140,8 +151,9 @@ class MarkerEKF:
             return False, None
         predicted, H = self.measurement(marker)
         innovation = np.array([marker.range - predicted[0], wrap(marker.bearing - predicted[1])])
-        sigma_r = self.noise.sigma_r(predicted[0], marker.side_px)
-        R = np.diag([sigma_r ** 2, self.noise.sigma_b ** 2])
+        scale = getattr(marker, 'sigma_scale', 1.0) or 1.0
+        sigma_r = self.noise.sigma_r(predicted[0], marker.side_px) * scale
+        R = np.diag([sigma_r ** 2, (self.noise.sigma_b * scale) ** 2])
         S = H @ self.P @ H.T + R
         S_inv = np.linalg.inv(S)
         distance2 = float(innovation @ S_inv @ innovation)

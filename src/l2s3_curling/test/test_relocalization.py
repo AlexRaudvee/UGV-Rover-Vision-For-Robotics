@@ -35,7 +35,7 @@ def recovery(observer, monkeypatch):
         node.field_received = time_s[0]
         stamp = node.now()-.05
         msg = pose_message(node, x=goal_x-distance, stamp=stamp)
-        msg.pose.covariance[0] = position_std**2
+        msg.pose.covariance[0] = msg.pose.covariance[7] = position_std**2
         msg.pose.covariance[35] = math.radians(heading_std)**2
         node.comparison_history.clear()
         node.comparison_history.extend([(stamp-.02, node.pose.copy()), (stamp+.02, node.pose.copy())])
@@ -108,21 +108,51 @@ def test_low_uncertainty_and_two_recent_tags_still_trigger_search(recovery):
 
 def test_arrival_waits_for_full_search(recovery):
     node, update, requests, _ = recovery
-    update(distance=.04, position_std=.1, heading_std=3.)
+    update(distance=.04, position_std=.03, heading_std=3.)
     assert node.controller.state == 'RELOCALIZE'
     assert node.arrival is None
-    update(8.01, distance=.04, position_std=.1, heading_std=3.)
+    update(8.01, distance=.04, position_std=.03, heading_std=3.)
     assert node.controller.state == 'DONE'
     assert len(requests) == 2
+    assert node.arrival['final_uncertainty_warning'] == ''
+    assert node.arrival['last_search'] == 'final_approach'
 
 
 def test_arrival_after_approach_search_does_not_start_another_search(recovery):
     node, update, requests, _ = recovery
     update(distance=.7)
     update(8.01, distance=.7)
-    update(.1, distance=.04)
+    update(.1, distance=.04, position_std=.03, heading_std=3.)
     assert node.controller.state == 'DONE'
     assert len(requests) == 2
+
+
+def test_uncertain_pose_at_goal_searches_once_more_then_finishes(recovery):
+    # One marker in view: about 9 cm position sigma along the circle around it.
+    node, update, requests, _ = recovery
+    update(distance=.04, position_std=.09, heading_std=3.)
+    update(8.01, distance=.04, position_std=.09, heading_std=3.)
+    assert node.controller.state == 'RELOCALIZE' and node.arrival is None
+    assert node.relocalization['purpose'] == 'second_search'
+    assert 'position sigma' in node.relocalization['why']
+    assert len(requests) == 3 and requests[1] == {'deadline_s': 0}
+    # Still uncertain after the second search: finish anyway and say so.
+    update(8.01, distance=.04, position_std=.09, heading_std=3.)
+    assert node.controller.state == 'DONE'
+    assert len(requests) == 4
+    assert node.arrival['last_search'] == 'second_search'
+    assert 'position sigma' in node.arrival['final_uncertainty_warning']
+
+
+def test_second_search_can_move_the_estimate_out_of_the_goal(recovery):
+    node, update, requests, _ = recovery
+    update(distance=.7)
+    update(8.01, distance=.7)
+    update(.1, distance=.05, heading_std=3.)
+    assert node.controller.state == 'RELOCALIZE'
+    # A second marker shows the rover is 15 cm short: resume instead of finishing.
+    update(8.01, distance=.15, position_std=.02, heading_std=2.)
+    assert node.controller.state == 'APPROACH' and node.arrival is None
 
 
 def test_replan_completes_before_final_search_even_at_goal(recovery):

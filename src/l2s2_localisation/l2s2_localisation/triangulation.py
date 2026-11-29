@@ -57,6 +57,7 @@ class Landmark:
     range: float               # floor distance robot -> marker, metres
     bearing: float = None      # rad, relative to the robot heading, left positive
     side_px: float = None      # marker size in the image; sets the range noise (advanced)
+    sigma_scale: float = 1.0   # EKF noise multiplier (tags far off the image centre are less accurate)
 
 
 @dataclass

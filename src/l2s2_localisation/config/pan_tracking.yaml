@@ -31,3 +31,6 @@ marker_pan_tracker:
     # Manual camera commands on /localization/pan_tilt_manual (e.g. the game
     # controller) take over; automatic tracking resumes this long after the last one.
     manual_hold_s: 3.0
+    # Camera calibration (29 Nov 2026 pan sweep); keep equal in marker_ranges.yaml.
+    pan_offset_deg: -13.8       # The head points this far from the command (negative: to the right).
+    image_angle_scale: 1.079    # True angle off the image centre = this x measured.

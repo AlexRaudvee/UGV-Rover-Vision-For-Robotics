@@ -39,7 +39,7 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_ros import TransformBroadcaster
 
-from .ekf import CHI2_2DOF_99_9, MarkerEKF, MotionNoise, map_to_odom, relative_motion
+from .ekf import CHI2_2DOF_99_9, MarkerEKF, MotionNoise, map_to_odom, relative_motion, yaw_rate
 from .ranging import PoseHistory, planar_pose
 from .triangulation import Field, Landmark
 from .triangulation_advanced import NoiseModel
@@ -72,6 +72,10 @@ class MarkerEKFNode(Node):
         p('start_sigma_deg', 15.0)
         p('max_odom_skew_s', 0.25)
         p('tracking_timeout_s', 1.0)     # 'odometry_only' after this long without a marker
+        # Tag images taken while the rover turns faster than this are not fused: at 0.8 rad/s
+        # a little image/odometry timing error is several degrees of bearing. On 29 Nov a spin
+        # near the goal made the EKF reject tags, re-open its gate and jump 45 cm.
+        p('max_update_yaw_rate', 0.4)    # rad/s
         v = lambda name: self.get_parameter(name).value  # noqa: E731
         self.v = v
 
@@ -83,6 +87,7 @@ class MarkerEKFNode(Node):
         self.filter_odom = None          # odometry pose the filter state belongs to
         self.filter_stamp = None
         self.last_update = None          # monotonic time of the last accepted marker
+        self.skipped_turning = 0
         self.last_used = []
         self.accepted_marker_stamps = {}
         self.frame_id = 'map'
@@ -243,7 +248,7 @@ class MarkerEKFNode(Node):
             try:
                 landmarks.append(Landmark(item['label'], tuple(item['known_position_m'][:2]),
                                           float(item['range_m']), math.radians(float(item['bearing_deg'])),
-                                          item.get('side_px')))
+                                          item.get('side_px'), float(item.get('sigma_scale', 1.0))))
             except (KeyError, TypeError, ValueError):
                 continue
         odom_at_image = self.odom.at(stamp)
@@ -273,6 +278,11 @@ class MarkerEKFNode(Node):
                 self.filter_odom = odom_at_image
             self.filter_stamp = stamp
 
+        rate = yaw_rate(self.odom, stamp)
+        if rate is not None and abs(rate) > self.v('max_update_yaw_rate'):
+            self.skipped_turning += 1
+            self.last_used = []
+            return
         used = []
         for landmark in landmarks:
             accepted, _ = self.ekf.update(landmark)
@@ -357,6 +367,7 @@ class MarkerEKFNode(Node):
                       sigma_heading_deg=round(math.degrees(sh), 2), mode=mode,
                       seconds_since_marker=None if age is None else round(age, 2),
                       markers_used_last_image=self.last_used, frame_id=self.frame_id,
+                      images_skipped_turning=self.skipped_turning,
                       accepted_marker_stamps_s=self.accepted_marker_stamps,
                       pose_stamp_s=stamp_ns / 1e9, field_revision=self.field_revision,
                       field_session=self.field.get('session_id') if self.field is not None else None,

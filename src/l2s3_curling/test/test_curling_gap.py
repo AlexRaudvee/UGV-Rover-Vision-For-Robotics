@@ -168,16 +168,18 @@ def test_diagonal_cannot_pass_the_goal_plane():
     assert angle>math.radians(19)
 
 
-def test_no_goal_bounded_bypass_holds_near_goal():
+def test_no_goal_bounded_bypass_near_goal_waits_then_looks_around():
     cfg=Settings(goal_distance=5.,sidestep_max=.5)
     c=started(cfg)
     c.set_goal([.9,0.])
     pose=np.zeros(3)
     blocked=view(box(.53,0.,size=.60),pose,cfg)
     c.step(pose,blocked,.1)
-    for now in (.2,.6,6.):c.step(pose,blocked,now)
+    for now in (.2,.6,5.5):c.step(pose,blocked,now)
     assert c.state=='STOP'
     assert 'goal-bounded' in c.reason
+    c.step(pose,blocked,5.7)
+    assert c.state in ('LOOK','ESCAPE')
 
 
 def test_bypass_margin_increases_the_selected_angle():

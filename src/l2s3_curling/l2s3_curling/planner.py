@@ -93,6 +93,33 @@ def ekf_goal_guidance(goal_map, ekf_pose, motion_at_capture, motion_now):
     return goal_motion, pose_map
 
 
+def final_uncertainty_reason(report, position_limit_m, heading_limit_deg):
+    """Why a FUSED pose is too uncertain to finish on, or '' when it is good enough.
+
+    With one marker in view the EKF cannot see a rotation of the rover about it, so a
+    heading error becomes a position error of range x heading error (8-19 cm from the
+    curling targets for 4 degrees). The largest position sigma shows this.
+    """
+    reasons = []
+    if report['sigma_position_m'] > position_limit_m:
+        reasons.append(f'position sigma {report["sigma_position_m"]:.3f} m > {position_limit_m:.3f} m')
+    if report['sigma_heading_deg'] > heading_limit_deg:
+        reasons.append(f'heading sigma {report["sigma_heading_deg"]:.1f} deg > {heading_limit_deg:.1f} deg')
+    return '; '.join(reasons)
+
+
+def second_search_reason(distance, tolerance, report, last_search, position_limit_m, heading_limit_deg):
+    """Reason for one more camera search before finishing, or '' to finish now.
+
+    Only after the regular final-approach search timed out, and only once: arrival is
+    then declared even if the pose is still uncertain, so the rover never waits for good.
+    """
+    if (distance > tolerance + 1e-9 or not last_search
+            or last_search.get('purpose') != 'final_approach' or last_search.get('outcome') != 'timeout'):
+        return ''
+    return final_uncertainty_reason(report, position_limit_m, heading_limit_deg)
+
+
 @dataclass
 class Settings:
     goal_distance: float = 8.0
@@ -110,8 +137,14 @@ class Settings:
     bypass_max_distance: float = 2.20
     rejoin_check_distance: float = 1.0
     rejoin_clear_time: float = .2
-    occupied_goal_radius_m: float = .35
+    occupied_goal_radius_m: float = .20
     occupied_goal_clearance_m: float = .10
+    # Closest approach: once the rover has been this close to the goal, it keeps trying to get
+    # closer, but after final_attempt_s without getting 3 cm closer it drives back to the
+    # closest point it reached and finishes there. Run 3 got to 0.20 m, kept sidestepping and
+    # ended 0.8 m off the goal.
+    blocked_finish_m: float = .35
+    final_attempt_s: float = 40.
     braking_deceleration: float = .5
     angular_acceleration: float = 1.2
     reaction_time: float = .20
@@ -254,7 +287,10 @@ class View:
         if not front.any():
             return None
         nearest = p[np.flatnonzero(front)[np.argmin(p[front, 0])]]
-        if math.hypot(nearest[0]-distance, nearest[1]) > self.cfg.occupied_goal_radius_m:
+        # Along the route: the first thing in the rover's corridor ends this close before the
+        # goal. Straight-line distance from one returned point made a box on the goal depend
+        # on which of its corner points happened to be nearest.
+        if distance - nearest[0] > self.cfg.occupied_goal_radius_m:
             return None
         return float(nearest[0]-self.cfg.half_length-self.cfg.occupied_goal_clearance_m)
 
@@ -339,8 +375,17 @@ class View:
         front=clearance+self.cfg.half_length
         p=p[(p[:,0]>max(.05,front-.12))&
             (p[:,0]<front+.30)&(abs(p[:,1])<.9)]
-        edge=float(np.max(side*p[:,1])) if len(p) else .20
-        return max(self.cfg.sidestep_min,edge+self.cfg.half_width+self.cfg.side_margin+.05)
+        if not len(p):
+            return max(self.cfg.sidestep_min,.20+self.cfg.half_width+self.cfg.side_margin+.05)
+        # The nearest free lane on that side: the smallest offset whose corridor holds none of
+        # these points. Using the farthest point within 0.9 m instead counted an unrelated box
+        # on that side as part of the obstacle: it made a 5 cm shift look like 1.07 m (over
+        # sidestep_max), so the rover went 0.78 m the other way, away from the goal, and
+        # then back, four times (simulated cluttered goal).
+        lateral=side*p[:,1];width=self.cfg.half_width+self.cfg.side_margin
+        lanes=np.sort(lateral[lateral+width>0]+width+1e-3)
+        lane=next((float(c) for c in lanes if not np.any(abs(lateral-c)<width)),math.inf)
+        return max(self.cfg.sidestep_min,lane+.05)
 
     def bypass(self, side, route_heading, goal_distance=None):
         """Find a clear diagonal to the required lateral offset, in 1 degree steps."""
@@ -499,6 +544,8 @@ class Controller:
     def start(self,pose,now):
         self.goal=np.array([self.cfg.goal_distance,0.]);self.started=now;self.passes=0;self.side=0
         self.leg_heading=0.;self.target=self.goal.copy();self.change('APPROACH',now,'Driving to original endpoint')
+        self.best_distance=math.inf;self.best_position=np.array(pose[:2],dtype=float);self.best_improved_at=now;self.best_mark=math.inf
+        self.return_blocked_since=None
         self.progress_pose=np.array(pose);self.progress_at=now
 
     def set_goal(self,goal):
@@ -610,11 +657,25 @@ class Controller:
         if self.finish_if_at_goal(distance,now,'Estimated' if arrival_distance is None else 'FUSED'):
             return 0.,0.
         if now-self.started>self.cfg.mission_timeout:return self.fail('Mission timeout')
+        # Closest approach so far, and when it last got 3 cm closer than at the previous mark
+        # (a steady approach gains about 1 cm per step, which must count too).
+        if distance<self.best_distance:
+            self.best_distance=distance;self.best_position=pose[:2].copy()
+        if distance<self.best_mark-.03:
+            self.best_mark=distance;self.best_improved_at=now
+        if self.state=='RETURN' or (self.best_distance<=self.cfg.blocked_finish_m
+                and now-self.best_improved_at>=self.cfg.final_attempt_s):
+            return self.return_to_best(pose,view,now,distance)
         if np.linalg.norm(pose[:2]-self.progress_pose[:2])>.03 or abs(wrap(pose[2]-self.progress_pose[2]))>.05:
             self.progress_pose=pose.copy();self.progress_at=now
         if now-self.progress_at>25 and abs(measured_speed)>.03:return self.fail('No position progress despite measured motion')
         margin=0. if self.state=='GAP_THROUGH' else None
-        if view.clearance(0.,margin)<self.cfg.emergency_clearance:
+        # A turn on the spot does not move the bumper forward, and turn() checks the turning
+        # circle before every command. A box corner within the side margin but outside that
+        # circle used to stop a sidestep turn half way, with the rear blocked: the rover then
+        # chose new look directions without ever moving (simulated, 150 s).
+        turning=self.state in ('TURN_OUT','LOOK','GAP_ALIGN') and view.rotation_clear()
+        if not turning and view.clearance(0.,margin)<self.cfg.emergency_clearance:
             self.rejoin_clear_since=None
             # Something this close ahead is also inside the turning circle, so the only way
             # out is back (runs 10d and 10g waited here for good).
@@ -664,9 +725,23 @@ class Controller:
             goal_distance=float(np.linalg.norm(self.goal-pose[:2]))
             self.leg_heading=math.atan2(self.goal[1]-pose[1],self.goal[0]-pose[0])
             relative=wrap(self.leg_heading-pose[2])
-            if not math.isfinite(view.goal_clearance(relative,goal_distance)):
-                if abs(relative)>.20 and not view.rotation_clear():
+            facing=abs(relative)<=.20
+            unobserved=not math.isfinite(view.goal_clearance(relative,goal_distance))
+            if not facing and view.rotation_clear() and (unobserved or goal_distance<=self.cfg.blocked_finish_m):
+                # The rover's body hides the LiDAR rays behind it, so a route to a goal beside or
+                # behind it never counts as observed: face the goal, then judge the route
+                # (runs 1 and 3 waited here until the mission ended).
+                self.stop_blocked_since=None
+                self.reason=f'Turning {math.degrees(relative):+.0f} degrees to face the goal before judging the route'
+                return 0.,float(np.clip(1.8*relative,-self.cfg.angular_speed,self.cfg.angular_speed))
+            if unobserved:
+                if not facing:
                     return self.back_off(pose,view,now,'Something inside the turning circle')
+                # Facing the goal and still not observed: wait briefly, then look around.
+                if self.stop_blocked_since is None:self.stop_blocked_since=now
+                if now-self.stop_blocked_since>=LOOK_WAIT_S:
+                    self.stop_blocked_since=None
+                    return self.start_look(pose,view,now)
                 self.reason='No obstacle before goal, but direct route is not fully observed; waiting'
                 return 0.,0.
             if self.enter_gap(pose,view,self.leg_heading,now):
@@ -678,16 +753,17 @@ class Controller:
                 self.side_choices['right' if side<0 else 'left']=dict(distance_m=offset,clear=plan is not None)
                 if plan is not None:candidates.append((plan[0],side,plan[1]))
             if not candidates:
-                if goal_distance<=self.cfg.rejoin_check_distance:
-                    self.reason='No safe goal-bounded bypass; holding for a new scan'
-                    return 0.,0.
                 # Wait briefly in case it is a person; then look around instead of staring
-                # at the same blocked view until the mission timeout (run 10e).
+                # at the same blocked view until the mission timeout (run 10e). This applies
+                # near the goal too: a row of boxes in front of it held the rover there for good.
                 if self.stop_blocked_since is None:self.stop_blocked_since=now
                 if now-self.stop_blocked_since>=LOOK_WAIT_S:
                     self.stop_blocked_since=None
                     return self.start_look(pose,view,now)
-                self.reason='Both sidestep corridors blocked/unobserved; waiting for clearance';return 0.,0.
+                self.reason=('No safe goal-bounded bypass; waiting before looking around'
+                             if goal_distance<=self.cfg.rejoin_check_distance else
+                             'Both sidestep corridors blocked/unobserved; waiting for clearance')
+                return 0.,0.
             self.stop_blocked_since=None
             smallest=min(p[0] for p in candidates)
             angle,self.side,distance=next((p for p in candidates if p[1]<0 and p[0]<=smallest+math.radians(1)),min(candidates))
@@ -833,6 +909,28 @@ class Controller:
                 self.change('STOP',now,'Escape path blocked; stopping');return 0.,0.
             return self.forward(pose,view,self.escape_heading,remaining,self.cfg.avoidance_speed)
         return self.fail('Unexpected controller state')
+
+    def return_to_best(self,pose,view,now,distance):
+        """No closer for final_attempt_s: drive back to the closest point reached and finish there."""
+        if self.state!='RETURN':
+            self.return_blocked_since=None
+            self.change('RETURN',now,f'No closer than {self.best_distance:.2f} m for '
+                        f'{self.cfg.final_attempt_s:.0f} s; returning to the closest point reached')
+        delta=self.best_position-pose[:2];remaining=float(np.linalg.norm(delta))
+        if remaining<=.05 or distance<=self.best_distance+.03:
+            self.change('GOAL_OCCUPIED',now,f'Closest reachable: stopped {distance:.2f} m from the goal '
+                        f'(closest reached {self.best_distance:.2f} m)')
+            return 0.,0.
+        command=self.forward(pose,view,math.atan2(delta[1],delta[0]),remaining,self.cfg.avoidance_speed)
+        if command==(0.,0.):
+            # Something in the way back: after 3 s finish where the rover is.
+            if self.return_blocked_since is None:self.return_blocked_since=now
+            if now-self.return_blocked_since>=3.:
+                self.change('GOAL_OCCUPIED',now,f'Way back blocked: stopped {distance:.2f} m from the goal '
+                            f'(closest reached {self.best_distance:.2f} m)')
+            return 0.,0.
+        self.return_blocked_since=None
+        return command
 
     def start_look(self,pose,view,now):
         """Both sides blocked: find a way out from the 360 degree LiDAR scan, standing still."""

@@ -30,7 +30,7 @@ class PanTracker(Node):
                         deadband_deg=3., smoothing_alpha=.25, max_pan_deg=120., tilt_deg=0.,
                         update_rate_hz=20., pan_sign=-1., tilt_sign=1., horizontal_fov_deg=0., fov_range_m=4.,
                         max_hamming=1, min_decision_margin=20., one_marker='center',
-                        search_reach_deg=36., manual_hold_s=3.)
+                        search_reach_deg=36., manual_hold_s=3., pan_offset_deg=0., image_angle_scale=1.)
         for name, value in defaults.items():
             # Accept YAML numbers such as `1` for second/degree settings too.
             self.declare_parameter(name, value,
@@ -50,6 +50,10 @@ class PanTracker(Node):
             raise ValueError('Tracker settings must be finite')
         if p['relocalize_speed_deg_s'] <= 0:
             raise ValueError('relocalize_speed_deg_s must be positive')
+        # Camera calibration, the same values as marker_ranges.yaml (29 Nov 2026 pan sweep).
+        if not (math.isfinite(p['pan_offset_deg']) and -45 <= p['pan_offset_deg'] <= 45
+                and math.isfinite(p['image_angle_scale']) and .8 <= p['image_angle_scale'] <= 1.25):
+            raise ValueError('pan_offset_deg must be within 45 degrees and image_angle_scale within 0.8..1.25')
         if not 5 <= p['update_rate_hz'] <= 100 or p['fov_range_m'] <= 0 or p['max_image_age_s'] <= 0 or not 0 <= p['horizontal_fov_deg'] < 180:
             raise ValueError('Invalid update rate, FOV, image age or range')
         if type(p['max_hamming']) is not int or not 0 <= p['max_hamming'] <= 2 or not math.isfinite(p['min_decision_margin']) or p['min_decision_margin'] < 0:
@@ -150,7 +154,7 @@ class PanTracker(Node):
                     if not np.all(np.isfinite(corners)):
                         continue
                     rays = cv2.undistortPoints(corners, matrix, camera.D).reshape(4, 2)
-                    bearings[item['id']] = math.degrees(math.atan(-float(rays[:, 0].mean())))
+                    bearings[item['id']] = math.degrees(math.atan(-float(rays[:, 0].mean()))) * self.p['image_angle_scale']
                 except (TypeError, ValueError, cv2.error):
                     continue
             self.last_stamp, self.geometry = stamp, geometry
@@ -176,9 +180,19 @@ class PanTracker(Node):
             self.relocalize_until = now + min(remaining, 8.)
             self.control.start_relocalization(marker_id, now)
             self.search = RelocalizationSearch(deadline-min(remaining, 8.), self.p['target_family'],
-                                               self.control.limit, self.control.recovery_bearing)
+                                               self.control.limit, self.control.recovery_bearing,
+                                               reach=self.control.limit + max(0., self.half_fov_deg() - 10.),
+                                               pan_offset=self.p['pan_offset_deg'])
         except (ValueError, KeyError, TypeError):
             return
+
+    def half_fov_deg(self):
+        """The narrower half of the horizontal view, degrees (10 degrees are kept as margin by the caller)."""
+        if self.p['horizontal_fov_deg'] > 0:
+            return self.p['horizontal_fov_deg'] / 2
+        camera = self.cameras[self.geometry]
+        fx, cx = camera.K[0, 0], camera.K[0, 2]
+        return math.degrees(min(math.atan2(cx, fx), math.atan2(camera.width-cx, fx)))
 
     def on_marker_map(self, message):
         try:
@@ -242,8 +256,10 @@ class PanTracker(Node):
         left, right = math.atan2(cx, fx), math.atan2(camera.width-cx, fx)
         if self.p['horizontal_fov_deg'] > 0:
             left = right = math.radians(self.p['horizontal_fov_deg']/2)
-        origin = MountModel().camera_center(math.radians(pan), math.radians(tilt))
-        state = dict(ready=True, pan_deg=pan, tilt_deg=tilt, mode=self.control.mode,
+        physical = pan + self.p['pan_offset_deg']          # where the head really points
+        origin = MountModel().camera_center(math.radians(physical), math.radians(tilt))
+        state = dict(ready=True, pan_deg=pan, physical_pan_deg=physical, pan_offset_deg=self.p['pan_offset_deg'],
+                     tilt_deg=tilt, mode=self.control.mode,
                      search_target_id=self.search.target_id if self.search and now < self.relocalize_until else None,
                      tracked_ids=self.control.tracked_ids,
                      left_rad=left, right_rad=right, range_m=self.p['fov_range_m'],

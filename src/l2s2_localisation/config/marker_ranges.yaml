@@ -30,6 +30,16 @@ head_jump_threshold_deg: 5.0
 pan_pivot_xy: [-0.008, 0.0]
 tilt_axis_height: 0.211
 camera_offset: 0.048
+# Camera calibration from a pan sweep at the start pose (29 Nov 2026; keep equal in pan_tracking.yaml).
+# The head points this far from the commanded pan (negative: clockwise, to the right). Includes any
+# heading error of the rover on the start mark during the sweep.
+pan_offset_deg: -13.8
+# True horizontal angle off the image centre = this x measured (off-centre angles read 8 % short).
+image_angle_scale: 1.079
+# EKF noise x (1 + per_deg x degrees beyond soft_deg off centre): ranges were 4 cm off within
+# 15 degrees of the image centre and 15-20 cm beyond.
+off_centre_soft_deg: 15.0
+off_centre_sigma_per_deg: 0.1
 # Shared with the scanner/localization solver. Relative to this config file.
 # Edit/swap ID positions there; both files are checked live once per second.
 marker_map_file: marker_map.yaml

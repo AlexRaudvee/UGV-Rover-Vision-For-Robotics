@@ -24,6 +24,45 @@ goal reference, an orange current-action preview and a prominent controller stat
 panel. The visual path planner remains separate;
 select the same run if using its additional path/marker overlays.
 
+### Music during a mission
+
+On the robot host, start the rover with the optional music flags. To use the
+separately launched path-planning controller, do not enable `curling:=true`:
+
+```bash
+cd ~/ugv_ws
+bash start_rover.sh --build --music --path_to_music "/path/to/song.mp3" --delay 15 \
+  oak_camera:=false depth_3d:=false wls:=false improved_detection:=false
+```
+
+Leave that terminal running. In a second terminal, start the planner without
+music flags:
+
+```bash
+docker exec -it -e ROS_DOMAIN_ID=4 -e ROS_LOCALHOST_ONLY=0 ugv_jetson_ros_humble bash
+source /opt/ros/humble/setup.bash && source /home/ws/ugv_ws/install/setup.bash
+ros2 launch l2s3_curling curling_planning.launch.py target_run:=1 drive:=true
+```
+
+In a third sourced container terminal, apply the saved start and start the mission:
+
+```bash
+ros2 service call /football_field/apply_start std_srvs/srv/Trigger '{}'
+ros2 service call /curling_controller/start std_srvs/srv/Trigger '{}'
+# To stop:
+ros2 service call /curling_controller/stop std_srvs/srv/Trigger '{}'
+```
+
+The path is to a readable audio file on the robot host, which needs `ffplay`
+and a working audio output. Music starts when the start service accepts the mission,
+and the controller holds zero velocity for the requested number of seconds.
+The delay defaults to zero and can be fractional. Playback loops until the
+mission completes, is stopped, or faults; the rover stops if playback fails.
+Timing is approximate because player startup and audio buffering vary. Sensor
+readiness or obstacles can delay actual movement beyond the requested delay.
+The same flags also work with the reactive controller when `curling:=true` is
+selected instead. Run only one controller at a time.
+
 ## Build and run
 
 On the robot host, `bash start_rover.sh --build-only` includes this package.

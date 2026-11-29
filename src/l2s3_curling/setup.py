@@ -25,6 +25,7 @@ setup(
         'console_scripts': [
             'path_planner = l2s3_curling.path_node:main',
             'controller = l2s3_curling.node:main',
+            'planning_controller = l2s3_curling.planning_node:main',
         ],
     },
 )

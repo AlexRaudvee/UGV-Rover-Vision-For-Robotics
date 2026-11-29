@@ -7,6 +7,8 @@ import numpy as np
 
 from l2s1_marker_detection.native_apriltag import estimate_pose
 
+from .geometry import calibrate_optical, image_angle_deg, off_centre_sigma_scale
+
 
 def wrap(angle):
     return (angle + math.pi) % math.tau - math.pi
@@ -65,13 +67,19 @@ def observe_tag(item, size, camera, image_size, mount, pan, tilt, config):
     pose = estimate_pose(corners, size, camera.matrix_for(*image_size), camera.D)
     if pose['reprojection_error_px'] > config['max_reprojection_error_px']:
         raise ValueError('pose reprojection error exceeds the configured limit')
-    translation = pose['translation']
+    # Calibration (29 Nov 2026 pan sweep): the head points pan_offset_deg from the command,
+    # and horizontal angles off the optical axis read image_angle_scale too small.
+    pan = pan + math.radians(config.get('pan_offset_deg', 0.))
+    translation = calibrate_optical(pose['translation'], config.get('image_angle_scale', 1.))
+    angle = image_angle_deg(translation)
     position = mount.camera_center(pan, tilt) + mount.camera_rotation(pan, tilt) @ translation
     if not np.all(np.isfinite(position)) or np.linalg.norm(translation) > config['max_range_m']:
         raise ValueError('pose distance is invalid or exceeds maximum range')
     return {'position': position, 'camera_distance_m': float(np.linalg.norm(translation)),
             'side_px': side, 'reprojection_error_px': pose['reprojection_error_px'],
-            'object_error': pose['object_error']}
+            'object_error': pose['object_error'], 'image_angle_deg': angle,
+            'sigma_scale': off_centre_sigma_scale(angle, config.get('off_centre_soft_deg', 15.),
+                                                  config.get('off_centre_sigma_per_deg', .1))}
 
 
 class SpatialFilter:

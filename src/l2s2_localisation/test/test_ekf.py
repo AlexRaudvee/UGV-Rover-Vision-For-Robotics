@@ -169,3 +169,20 @@ def test_estimate_inside_reported_uncertainty():
         error = ekf.state[:2] - truth[-1][:2]
         inside += float(error @ np.linalg.inv(ekf.P[:2, :2]) @ error) < 9.21   # 99 % ellipse
     assert inside >= 0.8 * runs
+
+
+class _History:
+    """Odometry turning at a constant rate (rad/s) from t = 0."""
+    def __init__(self, rate):
+        self.rate = rate
+
+    def at(self, stamp):
+        return None if stamp < 0 else (0.0, 0.0, wrap(self.rate * stamp))
+
+
+def test_yaw_rate_from_odometry_history():
+    from l2s2_localisation.ekf import yaw_rate
+    assert yaw_rate(_History(0.8), 1.0) == pytest.approx(0.8)
+    assert yaw_rate(_History(-0.3), 2.0) == pytest.approx(-0.3)
+    assert yaw_rate(_History(0.8), 0.0) is None            # no odometry before the image
+    assert yaw_rate(_History(3.0), 1.05) == pytest.approx(3.0)   # across the +-pi wrap

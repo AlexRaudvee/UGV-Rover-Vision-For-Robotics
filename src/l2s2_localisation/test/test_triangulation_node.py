@@ -24,7 +24,7 @@ from test_range_node import odometry, spin_until
 def pipeline(tmp_path):
     source = Path(__file__).resolve().parents[1]/'config'
     ranges_file, tri_file = tmp_path/'ranges.yaml', tmp_path/'tri.yaml'
-    ranges_file.write_text((source/'marker_ranges.yaml').read_text())
+    ranges_file.write_text((source/'marker_ranges.yaml').read_text() + '\n# Synthetic geometry tests use an ideal camera: no calibration.\npan_offset_deg: 0.0\nimage_angle_scale: 1.0\n')
     tri_file.write_text((source/'triangulation.yaml').read_text())
     (tmp_path/'marker_map.yaml').write_text(
         'field: {half_length: 4.5, half_width: 3, border: 0.4}\n'

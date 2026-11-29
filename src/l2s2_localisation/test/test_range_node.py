@@ -22,7 +22,7 @@ from l2s2_localisation.range_node import MarkerRanges
 @pytest.fixture
 def pipeline(tmp_path):
     config = tmp_path / 'ranges.yaml'
-    config.write_text((Path(__file__).resolve().parents[1] / 'config/marker_ranges.yaml').read_text())
+    config.write_text((Path(__file__).resolve().parents[1] / 'config/marker_ranges.yaml').read_text() + '\n# Synthetic geometry tests use an ideal camera: no calibration.\npan_offset_deg: 0.0\nimage_angle_scale: 1.0\n')
     # Synthetic landmarks must be independent of the operator's editable map.
     (tmp_path / 'marker_map.yaml').write_text(
         'markers:\n  APRILTAG_standard41h12:2: [0.0, -0.75]\n'
