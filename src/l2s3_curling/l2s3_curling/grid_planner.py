@@ -178,6 +178,7 @@ class PlanningController:
         self.route, self.route_info, self.planned_at, self.planned_goal = None, {}, -math.inf, None
         self.plan_count, self.replan_reason, self.plan_obstacles = 0, 'first plan', np.empty((0, 2))
         self.route_index, self.backoff_start, self.blocked_since, self.settled_since = 0, None, None, None
+        self.best_distance, self.best_mark, self.best_improved_at = math.inf, math.inf, now
         self.change('APPROACH', now, 'Planning a route to the goal')
 
     def set_goal(self, goal):
@@ -251,7 +252,10 @@ class PlanningController:
             # Something on the goal: aim for the nearest cell with the configured bumper clearance.
             centres = (np.indices(shape).transpose(1, 2, 0) + .5) * res + lo
             to_goal = np.linalg.norm(centres - self.goal, axis=2)
-            to_goal[distance < self.cfg.half_length + self.cfg.occupied_goal_clearance_m] = math.inf
+            # Nearest spot the rover can reach (3 cm beyond the body's reach), not a 10 cm bumper
+            # gap: on 29 Nov a box 12-19 cm from the mark left the rover parked 25 cm away,
+            # where the reactive controller, arriving side-on, had stopped on the mark.
+            to_goal[distance < self.lethal_radius + .03] = math.inf
             if np.isfinite(to_goal).any():
                 goal_cell = tuple(int(i) for i in np.unravel_index(np.argmin(to_goal), shape))
         start_blocked = bool(blocked[start])
@@ -323,6 +327,16 @@ class PlanningController:
             self.progress_pose, self.progress_at = pose.copy(), now
         if now - self.progress_at > 25 and abs(measured_speed) > .03:
             return self.fail('No position progress despite measured motion')
+        # Closest approach: within blocked_finish_m, final_attempt_s without getting 3 cm
+        # closer ends the run where it is (a box 15 cm before the mark left it replanning forever).
+        self.best_distance = min(self.best_distance, distance)
+        if distance < self.best_mark - .03:
+            self.best_mark, self.best_improved_at = distance, now
+        if self.best_distance <= self.cfg.blocked_finish_m and now - self.best_improved_at >= self.cfg.final_attempt_s:
+            self.decision = dict(kind='plan', check='closest_reachable', route=self.route_info)
+            self.change('GOAL_OCCUPIED', now, f'Closest reachable: stopped {distance:.2f} m from the goal '
+                        f'(closest reached {self.best_distance:.2f} m)')
+            return 0., 0.
         self.memory.add(view, now)
         margin = self.cfg.gap_margin
         if view.clearance(0., margin) < self.cfg.emergency_clearance:
@@ -348,7 +362,10 @@ class PlanningController:
         along = np.concatenate([[0.], np.cumsum(steps)])
         remaining = float(along[-1]) + float(np.linalg.norm(ahead[0] - pose[:2]))
         if not self.route_info['reached_goal'] or self.route_info['occupied_goal']:
-            if remaining <= .05:
+            # Beside an occupied goal the last centimetres can be too tight for the corridor
+            # check: within 15 cm of the parking spot, that is the end of the route.
+            near_end = self.route_info['occupied_goal'] and remaining <= .15 and                 view.clearance(0., self.cfg.gap_margin) <= self.cfg.stop_clearance + self.cfg.distance_tolerance
+            if remaining <= .05 or near_end:
                 return self.at_route_end(pose, view, now, measured_speed)
         if self.state != 'APPROACH':
             self.change('APPROACH', now, 'Following the planned route')

@@ -106,3 +106,14 @@ def test_memory_forgets_obstacles_after_memory_s():
     memory.add(View([Seen()], np.zeros(3), deployed_settings(), 0.), 0.)
     assert len(memory.points(4.9)) == 1
     assert len(memory.points(5.1)) == 0
+
+
+@pytest.mark.parametrize('world, limit', [
+    (box(GOAL[0] - .30, 0.), .20),           # box face 15 cm before the mark: used to replan forever
+    (box(GOAL[0], .27), .16),                # box face 12 cm left of the mark (29 Nov rover run: 25 cm)
+], ids=['face_15cm_before', 'face_12cm_left'])
+def test_box_next_to_the_goal_finishes_close(world, limit):
+    run = simulate(world, planning, seconds=120., **DRIFT)
+    assert run['state'] == 'GOAL_OCCUPIED', summary(run)
+    assert run['distance'] <= limit, summary(run)
+    assert run['closest'] > 0
