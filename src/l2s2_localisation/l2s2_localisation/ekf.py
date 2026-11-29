@@ -140,8 +140,9 @@ class MarkerEKF:
             return False, None
         predicted, H = self.measurement(marker)
         innovation = np.array([marker.range - predicted[0], wrap(marker.bearing - predicted[1])])
-        sigma_r = self.noise.sigma_r(predicted[0], marker.side_px)
-        R = np.diag([sigma_r ** 2, self.noise.sigma_b ** 2])
+        scale = getattr(marker, 'sigma_scale', 1.0) or 1.0
+        sigma_r = self.noise.sigma_r(predicted[0], marker.side_px) * scale
+        R = np.diag([sigma_r ** 2, (self.noise.sigma_b * scale) ** 2])
         S = H @ self.P @ H.T + R
         S_inv = np.linalg.inv(S)
         distance2 = float(innovation @ S_inv @ innovation)

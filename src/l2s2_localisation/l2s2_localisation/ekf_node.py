@@ -243,7 +243,7 @@ class MarkerEKFNode(Node):
             try:
                 landmarks.append(Landmark(item['label'], tuple(item['known_position_m'][:2]),
                                           float(item['range_m']), math.radians(float(item['bearing_deg'])),
-                                          item.get('side_px')))
+                                          item.get('side_px'), float(item.get('sigma_scale', 1.0))))
             except (KeyError, TypeError, ValueError):
                 continue
         odom_at_image = self.odom.at(stamp)

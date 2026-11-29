@@ -13,8 +13,12 @@ never starts a mission. Call the start service explicitly.
    required lateral offset. Add `bypass_angle_margin_deg` (default 5 degrees),
    recheck the resulting corridor and stopping space, and choose the smaller
    angle (prefer right within one degree). TURN_OUT using gyro feedback.
-4. SIDESTEP along that diagonal to the observed obstacle edge plus chassis
-   width/margin, with lateral offset limited to 0.5–1.0 m. The diagonal is
+4. SIDESTEP along that diagonal to the nearest free lane on that side: the
+   smallest sideways offset whose corridor (chassis width plus side margin) holds
+   none of the obstacle-row points, plus 5 cm, limited to 0.5–1.0 m. (It used to
+   step past the farthest point within 0.9 m, so an unrelated box on one side made
+   that side look too far and sent the rover the other way, away from the goal and
+   back again: `test/test_sidestep_choice.py`.) The diagonal is
    rejected if its forward progress would pass the goal. Each new LiDAR scan
    checks whether the rover can turn and safely rejoin the goal route; if clear
    for 0.2 s, the sidestep stops early. The planned distance remains a limit.
@@ -22,13 +26,17 @@ never starts a mission. Call the start service explicitly.
    turn and next metre toward the goal (or the whole remaining distance) are
    visibly clear for 0.2 s while stopped, enter REJOIN. Otherwise stop and
    choose another avoidance move.
-   If no goal-bounded move fits within 1 m of the goal, hold for a fresh scan.
+   If no goal-bounded move fits within 1 m of the goal, wait 5 s and then look
+   around as below. (It used to hold there until the mission timeout: a row of
+   boxes 0.55 m before the goal, `test/test_cluttered_goal.py`.)
 6. REJOIN by steering directly to the fixed goal. Obstacle checks stop at the
    goal footprint; obstacles farther beyond it do not trigger a bypass. Stop
    within 8 cm of the estimated goal.
 
-Within 1 m of the goal, a blocker seen by the current LiDAR scan within 35 cm
-of the goal may occupy the target. The rover can end a sidestep when the route
+Within 1 m of the goal, the first blocker in the rover's corridor that the current
+LiDAR scan sees within 20 cm (along the route) before the goal occupies the target;
+20 cm is the rover's half-diagonal plus 3 cm. With 35 cm, a 20 cm box 30 cm short of a
+free goal ended the run in GOAL_OCCUPIED. The rover can end a sidestep when the route
 to a point 10 cm before that blocker is clear, even if the full route to the
 goal is blocked. It approaches at avoidance speed and latches GOAL_OCCUPIED
 after settling at that bumper clearance. DONE still requires the usual 8 cm
@@ -70,7 +78,7 @@ while driving through, the rover stops and chooses a sidestep instead. Tests:
 `test/test_gap.py` (no ROS needed).
 
 If STOP finds both sidesteps blocked for 5 s, the rover looks around instead of
-waiting. Standing still, it checks the 360 degree LiDAR scan every 5 degrees from the
+waiting, at any distance from the goal. Standing still, it checks the 360 degree LiDAR scan every 5 degrees from the
 route, nearest the route first and the freer side first (fewer LiDAR returns within
 1.2 m): 0, 5 freer, 5 other, 10 freer, ... 180. A direction is clear when nothing is
 within 0.8 m ahead of the bumper across the rover plus side margin, and the LiDAR has
@@ -79,6 +87,16 @@ observed that strip. It turns to the first clear direction (LOOK), checks again
 view. If no direction is clear, it turns 90 degrees towards the freer side, to see
 past anything hiding part of the scan, and checks again. It never gives up, so only
 the 600 s mission timeout ends it. The step is `LOOK_STEP_DEG` in `planner.py`.
+
+This is reactive: nothing is remembered between scans and there is no map to plan a
+longer detour. An obstacle wider than the sidestep limit allows (going round needs
+more than `sidestep_max`, 1.0 m, sideways; e.g. a 2.1 m wall) makes it loop LOOK ->
+ESCAPE -> REJOIN -> STOP until the timeout (xfail in `test/test_cluttered_goal.py`).
+
+A turn on the spot (TURN_OUT, LOOK, GAP_ALIGN) is not stopped by the emergency
+front clearance while nothing is inside the turning circle: turning does not move
+the bumper forward, and a corner inside the side margin had frozen a sidestep turn
+with the rear blocked. Driving forward still checks it.
 
 When driving needs a turn of more than about 11 degrees, the rover turns on the
 spot first. If something is inside its turning circle (run 10f: after a gap, in
@@ -194,7 +212,8 @@ correlated diagonal uncertainty is included. Status reports `sigma_position_m`,
 both configured limits, and `uncertainty_reason` when a limit is exceeded.
 
 The warning thresholds are advisory in Vizanti. A fresh, valid pose can guide
-motion and qualify for arrival even above either warning threshold. The arrival
+motion and qualify for arrival even above either warning threshold (but see the
+second search below). The arrival
 record and completion log include the EKF uncertainty at the stop. The 8 cm
 goal radius applies to the estimated position.
 
@@ -212,6 +231,19 @@ FUSED pose remains within tolerance; otherwise it resumes navigation and can
 finish when it reaches the goal again without another search. If required inputs
 are unavailable it holds. The launch log
 records camera actions, accepted marker IDs and before/after pose and uncertainty.
+
+Second search: if, after that search, the FUSED pose is within the goal tolerance
+but its largest position std exceeds `relocalize_position_std_m` (0.05 m) or its
+heading std exceeds `relocalize_heading_std_deg` (8 degrees), the rover stays
+stopped for one more 8 s search before finishing. From the targets usually only
+tag 5 is large enough to decode, and one marker cannot reveal a rotation of the
+rover about it: a 4 degree heading error then stays as an 8-19 cm position error
+(`l2s2_localisation/test/test_ekf_final_approach.py`), with about 9 cm std. After
+the second search the controller finishes whenever the pose is within tolerance,
+however uncertain; the arrival record's `final_uncertainty_warning` then says
+why and `last_search` which search came last. The camera search also aims at tags up
+to the pan limit plus half the field of view (less 10 degrees), holding the pan at
+its limit, such as the edge tag about 124 degrees off the heading from targets 4/5.
 
 For `ekf.comparison`, the controller captures the assumed start supplied by
 `/football_field/state` when its existing start service is called. A zero starting

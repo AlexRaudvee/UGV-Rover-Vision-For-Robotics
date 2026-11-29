@@ -18,7 +18,8 @@ from std_srvs.srv import Trigger
 from tf2_ros import Buffer,TransformListener,TransformException
 from tf2_sensor_msgs.tf2_sensor_msgs import transform_points
 from .path_plan import TARGETS
-from .planner import Controller,Settings,Scan,View,wrap,rotation,relative_pose,ekf_goal_guidance,turn_direction_mismatch
+from .planner import (Controller,Settings,Scan,View,wrap,rotation,relative_pose,ekf_goal_guidance,
+                      turn_direction_mismatch,final_uncertainty_reason,second_search_reason)
 from .motion import MotionLimiter
 from .visualization import motion_intent
 from .decision_log import CAMERA_TOPICS, DecisionLog
@@ -42,7 +43,7 @@ class CurlingControllerNode(Node):
                       command_topic='/curling_controller/cmd_vel',base_frame='base_footprint',
                       input_timeout=1.5,scan_memory_s=.30,control_rate=20.,
                       linear_acceleration=.5,resume_clear_time=.2,decision_log_dir='',
-                      relocalize_distance_m=1.0,relocalize_position_std_m=.20,
+                      relocalize_distance_m=1.0,relocalize_position_std_m=.05,
                       relocalize_heading_std_deg=8.,relocalize_marker_age_s=1.5,
                       relocalize_duration_s=8.)
         for key,value in defaults.items():self.declare_parameter(key,value,ParameterDescriptor(read_only=True))
@@ -71,6 +72,7 @@ class CurlingControllerNode(Node):
         self.readiness='Waiting for LiDAR, gyro and odometry';self.view=None
         self.scan_hold = False
         self.direction_mismatch_since=None
+        self.last_quiet=-math.inf
         # Observe the EKF separately: these messages never overwrite self.pose.
         self.latest_ekf_pose=None;self.ekf_received=None
         self.field_reference=None;self.field_received=None
@@ -182,6 +184,11 @@ class CurlingControllerNode(Node):
                 or self.controller.backoff_start is not None
                 or distance > self.value('relocalize_distance_m')):
             return
+        return self.begin_relocalization(report, distance, now, 'final_approach')
+
+    def begin_relocalization(self, report, distance, now, purpose, why=''):
+        """Stop the chassis and lease the pan camera for one map-guided marker search."""
+        state = self.controller.state
         marker_state = self.recent_marker_state(report, now)
         marker_age, stamps = marker_state if marker_state is not None else (None, {})
         stamp = self.now()
@@ -193,13 +200,15 @@ class CurlingControllerNode(Node):
         tag_suffix = label.rsplit(':', 1)[-1]
         self.relocalization = dict(resume_state=state, start_monotonic=now, start_stamp_s=stamp,
                                    deadline=now+duration, accepted_tags=set(), camera_actions=[],
-                                   before=self.relocalization_pose(report))
-        self.controller.change('RELOCALIZE', now, 'Stopped for camera relocalization')
+                                   before=self.relocalization_pose(report), purpose=purpose, why=why)
+        self.controller.change('RELOCALIZE', now, 'Stopped for camera relocalization' +
+                               (f' (second search: {why})' if why else ''))
         self.motion.reset()
         self.send(0., 0.)
         self.camera_search.publish(String(data=json.dumps(dict(deadline_s=stamp+duration,
             marker_id=int(tag_suffix) if tag_suffix.isascii() and tag_suffix.isdecimal() else None))))
-        self.get_logger().info('RELOCALIZE started '+json.dumps(dict(state=state, distance_m=distance,
+        self.get_logger().info('RELOCALIZE started '+json.dumps(dict(purpose=purpose, why=why or None,
+            state=state, distance_m=distance,
             duration_s=duration, marker_age_s=marker_age, last_marker=label or None,
             recent_tags=recent_tags, recent_tag_window_s=marker_window,
             before=self.relocalization['before'])))
@@ -223,7 +232,8 @@ class CurlingControllerNode(Node):
         self.camera_search.publish(String(data='{"deadline_s":0}'))
         after = self.relocalization_pose(report)
         before = attempt['before']
-        self.relocalization_result = dict(outcome=outcome, elapsed_s=now-attempt['start_monotonic'],
+        self.relocalization_result = dict(outcome=outcome, purpose=attempt['purpose'], why=attempt['why'] or None,
+            elapsed_s=now-attempt['start_monotonic'],
             accepted_tags=sorted(attempt['accepted_tags']), camera_actions=attempt['camera_actions'], before=before, after=after,
             position_shift_m=math.dist(before['position_m'], after['position_m']) if after else None)
         self.get_logger().info('RELOCALIZE ended '+json.dumps(self.relocalization_result))
@@ -661,6 +671,14 @@ class CurlingControllerNode(Node):
                 # Let an in-progress search finish before acting on a single correction.
                 awaiting_final_search = (self.relocalization_result is None and
                     arrival_distance <= self.value('relocalize_distance_m'))
+                if self.relocalization is None and not awaiting_final_search and self.controller.active:
+                    # One marker leaves the pose uncertain (rotation about it): search once more
+                    # before finishing on it. Arrival follows that search regardless.
+                    why=second_search_reason(arrival_distance,self.controller.cfg.goal_tolerance_m,report,
+                        self.relocalization_result,self.value('relocalize_position_std_m'),
+                        self.value('relocalize_heading_std_deg'))
+                    if why:
+                        self.begin_relocalization(report,arrival_distance,now,'second_search',why)
                 arrived=(self.relocalization is None and not awaiting_final_search and
                          self.controller.finish_if_at_goal(arrival_distance,now,'FUSED'))
                 if arrived:
@@ -671,7 +689,10 @@ class CurlingControllerNode(Node):
                         goal_map_m=self.goal_map.tolist(),distance_m=arrival_distance,
                         tolerance_m=self.controller.cfg.goal_tolerance_m,stamp_s=report['stamp_s'],
                         sigma_position_m=report['sigma_position_m'],sigma_heading_deg=report['sigma_heading_deg'],
-                        uncertainty_warning=report['uncertainty_reason'])
+                        uncertainty_warning=report['uncertainty_reason'],
+                        final_uncertainty_warning=final_uncertainty_reason(report,
+                            self.value('relocalize_position_std_m'),self.value('relocalize_heading_std_deg')),
+                        last_search=(self.relocalization_result or {}).get('purpose'))
                     self.navigation_status.update(ready=True,reason=self.controller.reason,
                         distance_to_goal_m=arrival_distance,arrival_source='FUSED',
                         pose_map=self.arrival['pose_map'],goal_map_m=self.goal_map.tolist())
@@ -714,7 +735,10 @@ class CurlingControllerNode(Node):
                                 f'{self.last_sent[1]:+.2f} rad/s, gyro {self.gyro_rate:+.2f} rad/s; '
                                 'check motor/IMU sign')
                     else:self.direction_mismatch_since=None
-                    if now-self.controller.progress_at>20 and max(abs(x) for x in self.last_sent)>.1:
+                    # Count only time spent commanding motion: after a long wait in STOP the
+                    # first command used to fault at once (run 3).
+                    if max(abs(x) for x in self.last_sent)<=.1:self.last_quiet=now
+                    if now-max(self.controller.progress_at,self.last_quiet)>20 and max(abs(x) for x in self.last_sent)>.1:
                         v,w=self.controller.fail('Commanded motion made no measured progress')
                     self.send(*self.motion.update(v,w,now))
                     self.log_decision(decision_state, self.controller.decision, self.now())

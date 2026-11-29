@@ -14,7 +14,9 @@ export function cameraFov(camera, field, ageSeconds) {
         ![camera.pan_deg, camera.left_rad, camera.right_rad, camera.range_m, camera.horizontal_fov_deg].every(Number.isFinite) ||
         camera.range_m <= 0 || camera.left_rad <= 0 || camera.right_rad <= 0 ||
         camera.left_rad + camera.right_rad >= Math.PI) return [];
-    const origin = camera.origin_base, pan = camera.pan_deg * Math.PI / 180;
+    // Draw where the head really points: the tracker reports the calibrated physical pan.
+    const origin = camera.origin_base,
+        pan = (Number.isFinite(camera.physical_pan_deg) ? camera.physical_pan_deg : camera.pan_deg) * Math.PI / 180;
     const points = [origin];
     for (let i = 0; i <= 24; i++) {
         const angle = pan - camera.right_rad + (camera.left_rad + camera.right_rad) * i / 24;
@@ -94,6 +96,29 @@ export function drawGoalDuck(ctx, x, y, size = 36) {
 }
 
 const finitePose = p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite);
+const finitePoints = (points, limit) => Array.isArray(points) && points.length <= limit &&
+    points.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite));
+
+// Grid path planner only (planning_controller): its route, the obstacles it planned around
+// and why it last replanned. The reactive controller sends no plan, so nothing is drawn.
+export function planVisual(data) {
+    const plan = data?.plan;
+    if (!plan || !Number.isInteger(plan.number) || !finitePoints(data.route, 4000) || data.route.length < 1) return null;
+    return {route: data.route, number: plan.number, reason: typeof plan.reason === 'string' ? plan.reason : '',
+        reachedGoal: plan.reached_goal === true, occupiedGoal: plan.occupied_goal === true,
+        length: Number.isFinite(plan.length_m) ? plan.length_m : null,
+        ms: Number.isFinite(plan.planning_ms) ? plan.planning_ms : null,
+        age: Number.isFinite(plan.age_s) ? plan.age_s : null,
+        obstacles: finitePoints(plan.obstacles, 2000) ? plan.obstacles : []};
+}
+
+export function planSummary(plan) {
+    if (!plan) return '';
+    const kind = plan.occupiedGoal ? 'to the stop beside the occupied goal' :
+        plan.reachedGoal ? 'to goal' : 'partial: no way to the goal seen';
+    return `Plan #${plan.number} · ${plan.length !== null ? plan.length.toFixed(2) + ' m ' : ''}${kind}` +
+        `${plan.ms !== null ? ` · ${plan.ms.toFixed(0)} ms` : ''}${plan.reason ? ` · ${plan.reason}` : ''}`;
+}
 
 export function avoidanceMotionVisual(data, ageSeconds, frame, field) {
     if (!data || data.frame_id !== frame || !frame || !Number.isFinite(ageSeconds) ||
@@ -110,7 +135,7 @@ export function avoidanceMotionVisual(data, ageSeconds, frame, field) {
     const intent = local && fused && data.intent && ['stop','turn','drive','reverse'].includes(data.intent.kind) &&
         Array.isArray(data.intent.path) && data.intent.path.length <= 64 &&
         data.intent.path.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)) ? data.intent : null;
-    return {local, fused, goal, intent,
+    return {local, fused, goal, intent, plan: local && fused ? planVisual(data) : null,
         comparison: local && fused && data.comparison && Number.isFinite(data.comparison.distance_m) &&
             Number.isFinite(data.comparison.heading_deg) ? data.comparison : null,
         distance: Number.isFinite(data.distance_to_goal_m) ? data.distance_to_goal_m : null};
@@ -158,6 +183,57 @@ export function updateControllerPanel(element, status, motion) {
     text('controller_comparison',comparison ?
         `LOCAL ↔ EKF (matched): ${comparison.distance_m.toFixed(2)} m · ${comparison.heading_deg.toFixed(1)}°` :
         'LOCAL ↔ EKF: comparison unavailable');
+    // Older view templates have no plan line; the reactive controller leaves it empty.
+    const plan = element('controller_plan');
+    if (plan) {
+        const value = planSummary(motion?.plan);
+        if (plan.textContent !== value) plan.textContent = value;
+        plan.style.display = value ? '' : 'none';
+    }
+}
+
+// Planned route (green; dashed amber while it cannot reach the goal), the obstacle cells it
+// avoided (red), and for two seconds after each replan the previous route (grey, fading).
+export function drawPlanOverlay(ctx, plan, project, previous) {
+    if (!plan) return;
+    const point = p => project([p[0], p[1], .04]);
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,93,115,.75)';
+    for (const obstacle of plan.obstacles) {
+        const p = point(obstacle);
+        if (p) ctx.fillRect(p[0] - 2.5, p[1] - 2.5, 5, 5);
+    }
+    const line = (points, color, width, dash, alpha = 1) => {
+        const screen = points.map(point);
+        ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash);
+        ctx.beginPath();
+        let open = false;
+        for (const p of screen) {
+            if (!p) { open = false; continue; }
+            if (open) ctx.lineTo(p[0], p[1]); else { ctx.moveTo(p[0], p[1]); open = true; }
+        }
+        ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+        return screen;
+    };
+    if (previous && previous.route.length > 1 && previous.age < 2)
+        line(previous.route, '#b7c2cc', 2, [4, 5], .9 * (1 - previous.age / 2));
+    const ok = plan.reachedGoal && !plan.occupiedGoal;
+    const screen = line(plan.route, ok ? '#57f29a' : '#ffc857', 3.5, ok ? [] : [9, 6]);
+    const end = screen[screen.length - 1];
+    if (end) {
+        ctx.fillStyle = ok ? '#57f29a' : '#ffc857';
+        ctx.beginPath(); ctx.arc(end[0], end[1], 5, 0, Math.PI * 2); ctx.fill();
+    }
+    const at = screen[Math.min(screen.length - 1, Math.floor(screen.length / 2))];
+    if (at) {
+        const fresh = previous && previous.age < 2;
+        const text = `PLAN #${plan.number}${fresh && plan.reason ? ` · replanned: ${plan.reason}` : ''}`;
+        ctx.font = 'bold 12px sans-serif'; ctx.lineWidth = 4; ctx.strokeStyle = '#142b29';
+        ctx.strokeText(text, at[0] + 12, at[1] - 10);
+        ctx.fillStyle = fresh ? '#ffffff' : ok ? '#57f29a' : '#ffc857';
+        ctx.fillText(text, at[0] + 12, at[1] - 10);
+    }
+    ctx.restore();
 }
 
 // Both renderers pass a field-point projection; every overlay uses the same geometry.
@@ -173,6 +249,8 @@ export function drawMotionOverlay(ctx, motion, project) {
         ctx.strokeStyle=color; ctx.lineWidth=2; ctx.setLineDash(dashed ? [6,5] : []);
         ctx.beginPath(); ctx.moveTo(a[0],a[1]); ctx.lineTo(b[0],b[1]); ctx.stroke(); ctx.setLineDash([]);
     };
+    // The route goes underneath; the orange arrow (actual command) stays on top.
+    drawPlanOverlay(ctx, motion.plan, project, motion.previousPlan);
     ctx.save();
     const fused = motion.fused ? point(motion.fused) : null;
     // Show the direct bearing in every controller state while pose and goal are fresh.
@@ -248,7 +326,10 @@ export class FieldClient {
                     if (kind === 'triangulation') this.lastTriangulation = performance.now();
                     if (kind === 'avoidance') this.lastAvoidance = performance.now();
                     if (kind === 'curling') this.lastCurling = performance.now();
-                    if (kind === 'motion') this.lastMotion = performance.now();
+                    if (kind === 'motion') {
+                        this.lastMotion = performance.now();
+                        this.notePlan(planVisual(this.motion));
+                    }
                     for (const listener of this.listeners) listener();
                 } catch (error) { console.warn('Football field message:', error); }
             });
@@ -256,9 +337,19 @@ export class FieldClient {
         });
     }
     get connected() { return this.lastState > 0 && performance.now() - this.lastState < 2500; }
+    // Keep the route that was on screen when a new plan number arrives, to show what changed.
+    notePlan(plan) {
+        if (!plan) return;
+        if (this.currentPlan && plan.number !== this.currentPlan.number)
+            this.previousPlan = {route: this.currentPlan.route, number: this.currentPlan.number, at: performance.now()};
+        this.currentPlan = plan;
+    }
     get motionVisual() {
-        return avoidanceMotionVisual(this.motion,(performance.now()-this.lastMotion)/1000,
+        const motion = avoidanceMotionVisual(this.motion,(performance.now()-this.lastMotion)/1000,
             this.layout?.frame_id,this.state);
+        if (motion?.plan && this.previousPlan)
+            motion.previousPlan = {...this.previousPlan, age: (performance.now() - this.previousPlan.at) / 1000};
+        return motion;
     }
     get controllerStatus() {
         const motionAge=(performance.now()-this.lastMotion)/1000;

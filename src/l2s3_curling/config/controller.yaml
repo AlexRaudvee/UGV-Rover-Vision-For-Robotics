@@ -17,7 +17,9 @@ curling_controller:
     bypass_max_distance: 2.20     # Maximum length of a diagonal; goal progress caps it further.
     rejoin_check_distance: 1.0    # Check this far toward the goal, or up to the goal.
     rejoin_clear_time: 0.2        # Turn and corridor must remain clear for this long.
-    occupied_goal_radius_m: 0.35  # A route blocker this close to the goal counts as occupying it.
+    occupied_goal_radius_m: 0.20  # A blocker this close to the goal leaves no room for the rover on it (half-diagonal 0.17 m + 3 cm). Was 0.35: a box 30 cm short of a free goal ended the run.
+    blocked_finish_m: 0.35        # Once this close: keep trying, but after final_attempt_s with no 3 cm gain,
+    final_attempt_s: 40.0         # drive back to the closest point reached and finish there (run 3 ended 0.6 m worse).
     occupied_goal_clearance_m: 0.10 # Stop this far before an occupied goal, measured from the front bumper.
     braking_deceleration: 0.5     # Command ramp assumption, not measured physical braking.
     linear_acceleration: 0.5
@@ -50,9 +52,10 @@ curling_controller:
     # Standard-deviation thresholds for advisory warnings.
     max_position_std_m: 0.80     # Largest position standard deviation in any horizontal direction.
     max_heading_std_deg: 30.0
-    # One camera-only relocalization on the final approach.
+    # One camera-only relocalization on the final approach; at the goal, one more if the
+    # FUSED pose is still more uncertain than the two std limits below (then DONE regardless).
     relocalize_distance_m: 1.0
-    relocalize_position_std_m: 0.20
+    relocalize_position_std_m: 0.05  # One marker in view leaves ~9 cm (rotation about it); two gave ~1 cm in simulation; check real values in the arrival log.
     relocalize_heading_std_deg: 8.0
     relocalize_marker_age_s: 1.5  # Look back for two distinct accepted tags.
     relocalize_duration_s: 8.0

@@ -30,6 +30,15 @@ def load_config(path):
     if not isinstance(config, dict):
         raise ValueError('marker range configuration must be a mapping')
     config.setdefault('head_jump_threshold_deg', 5.0)
+    # Camera calibration; defaults leave measurements unchanged.
+    config.setdefault('pan_offset_deg', 0.0)
+    config.setdefault('image_angle_scale', 1.0)
+    config.setdefault('off_centre_soft_deg', 15.0)
+    config.setdefault('off_centre_sigma_per_deg', 0.1)
+    for key, low, high in (('pan_offset_deg', -45., 45.), ('image_angle_scale', .8, 1.25),
+                           ('off_centre_soft_deg', 1., 90.), ('off_centre_sigma_per_deg', 0., 2.)):
+        if isinstance(config[key], bool) or not math.isfinite(config[key]) or not low <= config[key] <= high:
+            raise ValueError(f'{key} must be between {low} and {high}')
     for key in ('marker_size_m', 'image_max_age_s', 'stale_after_s', 'filter_window_s',
                 'min_side_px', 'low_resolution_px', 'max_reprojection_error_px',
                 'min_decision_margin', 'max_range_m', 'odom_max_skew_s', 'head_settle_s',
@@ -261,7 +270,9 @@ class MarkerRanges(Node):
                             'known_position_m': self.config['markers'][label],
                             'range_m': float(math.hypot(point[0], point[1])),
                             'bearing_deg': math.degrees(math.atan2(point[1], point[0])),
-                            'position_base_m': point.tolist(), 'side_px': observation['side_px']})
+                            'position_base_m': point.tolist(), 'side_px': observation['side_px'],
+                            'image_angle_deg': observation['image_angle_deg'],
+                            'sigma_scale': observation['sigma_scale']})
                     frame = 'base'
                     if robot is not None:
                         # Filter in continuous odometry coordinates. An EKF TF

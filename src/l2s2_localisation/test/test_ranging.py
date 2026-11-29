@@ -17,6 +17,13 @@ CONFIG = Path(__file__).resolve().parents[1] / 'config/marker_ranges.yaml'
 CALIBRATION = Path(__file__).resolve().parents[2] / 'ugv_main/ugv_vision/config/camera_info.yaml'
 
 
+def ideal_config():
+    """The rover's range settings with the camera calibration switched off (synthetic images)."""
+    config = load_config(CONFIG)
+    config.update(pan_offset_deg=0., image_angle_scale=1.)
+    return config
+
+
 @pytest.fixture
 def native():
     module = _load_extension()
@@ -51,7 +58,7 @@ def test_pose_translation_becomes_robot_centre_horizontal_range(native):
     corners, _ = cv2.projectPoints(square_object_points(.14), np.array([math.pi-.1, 0, 0]),
                                    t, camera.K, camera.D)
     item = {'corners': corners.reshape(4, 2), 'hamming': 0, 'decision_margin': 80}
-    observation = observe_tag(item, .14, camera, (640, 480), MountModel(), 0, 0, load_config(CONFIG))
+    observation = observe_tag(item, .14, camera, (640, 480), MountModel(), 0, 0, ideal_config())
     assert observation['position'] == pytest.approx([3.04, .3, .161], abs=2e-4)
     assert observation['camera_distance_m'] == pytest.approx(np.linalg.norm(t), rel=1e-4)
 
@@ -73,8 +80,28 @@ def test_one_corrected_bit_with_strong_margin_still_measures_range(native):
     corners, _ = cv2.projectPoints(square_object_points(.14), np.array([math.pi-.1, 0, 0]),
                                    np.array([.1, .05, 3]), camera.K, camera.D)
     item = {'corners': corners.reshape(4, 2), 'hamming': 1, 'decision_margin': 90}
-    result = observe_tag(item, .14, camera, (640, 480), MountModel(), 0, 0, load_config(CONFIG))
+    result = observe_tag(item, .14, camera, (640, 480), MountModel(), 0, 0, ideal_config())
     assert result['position'][0] == pytest.approx(3.04, abs=.001)
+
+
+def test_camera_calibration_turns_and_scales_the_bearing(native):
+    # 29 Nov calibration: the head points 13.8 degrees right of the command and angles off
+    # the image centre read 7.9 % short. A tag dead ahead in the image at pan 0 lies to the right.
+    camera = CameraModel.from_yaml(CALIBRATION, rectified=True)
+    centre, _ = cv2.projectPoints(square_object_points(.14), np.array([math.pi, 0, 0]),
+                                  np.array([0., .05, 3.]), camera.K, camera.D)
+    item = {'corners': centre.reshape(4, 2), 'hamming': 0, 'decision_margin': 80}
+    config = ideal_config()
+    config.update(pan_offset_deg=-13.8, image_angle_scale=1.079)
+    point = observe_tag(item, .14, camera, (640, 480), MountModel(), 0, 0, config)['position']
+    assert math.degrees(math.atan2(point[1], point[0])) == pytest.approx(-13.8, abs=.3)
+    side, _ = cv2.projectPoints(square_object_points(.14), np.array([math.pi, 0, 0]),
+                                np.array([-3 * math.tan(math.radians(30)), .05, 3.]), camera.K, camera.D)
+    item['corners'] = side.reshape(4, 2)
+    config.update(pan_offset_deg=0.)
+    result = observe_tag(item, .14, camera, (640, 480), MountModel(), 0, 0, config)
+    assert result['image_angle_deg'] == pytest.approx(30 * 1.079, abs=.3)
+    assert result['sigma_scale'] == pytest.approx(1 + .1 * (30 * 1.079 - 15), abs=.05)
 
 
 def test_time_interpolation_wraps_heading_and_rejects_old_pose():

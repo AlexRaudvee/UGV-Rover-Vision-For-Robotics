@@ -56,6 +56,29 @@ class MountModel:
         return pivot + self.head_rotation(pan, tilt) @ np.array([self.camera_offset, 0.0, 0.0])
 
 
+def calibrate_optical(translation, image_angle_scale=1.0):
+    """Correct an optical-frame point (x right, y down, z forward) for the measured
+    horizontal image-angle error: the true angle off the optical axis is
+    `image_angle_scale` times the measured one; the horizontal distance is kept.
+    Calibrated 29 Nov 2026 from a pan sweep at the start: 1.079 (off-centre angles 8 % short)."""
+    x, y, z = (float(v) for v in translation)
+    horizontal = math.hypot(x, z)
+    angle = math.atan2(x, z) * image_angle_scale
+    return np.array([horizontal * math.sin(angle), y, horizontal * math.cos(angle)])
+
+
+def image_angle_deg(translation):
+    """Horizontal angle of an optical-frame point off the optical axis, left positive."""
+    return math.degrees(math.atan2(-float(translation[0]), float(translation[2])))
+
+
+def off_centre_sigma_scale(angle_deg, soft_deg=15.0, per_deg=0.1):
+    """Noise multiplier for a tag this far off the image centre: 1 within `soft_deg`, then
+    rising by `per_deg` per degree. The calibration sweep showed ranges 4 cm off within 15
+    degrees of the centre but 15-20 cm off beyond."""
+    return 1.0 + per_deg * max(0.0, abs(angle_deg) - soft_deg)
+
+
 def square_object_points(size):
     """Marker corners in the marker frame, in OpenCV's corner order (for IPPE_SQUARE)."""
     half = size / 2.0

@@ -24,6 +24,39 @@ goal reference, an orange current-action preview and a prominent controller stat
 panel. The visual path planner remains separate;
 select the same run if using its additional path/marker overlays.
 
+## Grid path planner (parallel alternative)
+
+`planning_controller` ([grid_planner.py](l2s3_curling/grid_planner.py),
+[planning_node.py](l2s3_curling/planning_node.py)) plans a route instead of reacting.
+It remembers the LiDAR obstacles of the last 5 s in the wheel/gyro frame, plans around
+them on a 5 cm grid (A*) to the EKF-corrected goal, follows the route and replans about
+once a second or when a new scan blocks it. It does not use the reactive controller's
+gap/sidestep/look-around moves; it shares only the safety checks (clearance ahead,
+turning circle, back-up) and everything in the ROS node (EKF guidance, arrival,
+relocalization, services, status, Vizanti overlays). `~/planned_path` shows the whole
+route. In Vizanti's Football Field and 3D views the route is drawn live (green; dashed
+amber when partial) with the obstacle cells it avoided, and after each replan the previous
+route fades out while the label gives the reason. The reactive `controller` remains the
+rover launch default. Test-day steps for both: [TESTING.md](TESTING.md).
+
+Both use the node name `curling_controller`, so run one or the other. Launch the rover
+without `curling:=true`, then in a sourced container terminal:
+
+```bash
+ros2 launch l2s3_curling curling_planning.launch.py target_run:=1            # preview only
+ros2 launch l2s3_curling curling_planning.launch.py target_run:=1 drive:=true
+ros2 service call /curling_controller/start std_srvs/srv/Trigger '{}'
+```
+
+Settings are in `config/planning.yaml` (`grid_*`) on top of `config/controller.yaml`.
+Simulation (`test/test_grid_planner.py`, occluded LiDAR, no ROS): it finishes a
+1.5 m and a 2.1 m wall in front of the goal and a goal open only at the back, where the
+reactive controller loops until the timeout, also with 35 % distance error and 20
+degrees/metre heading drift in odometry (with a perfect EKF for the goal). Known limits:
+gaps narrower than about 0.30-0.36 m can be missed on the 5 cm grid; a fully enclosed
+goal makes it circle until the mission timeout, because it forgets the far side after 5 s;
+planning took up to 47 ms on a PC, so measure it on the Jetson (status `route_info`).
+
 ## Build and run
 
 On the robot host, `bash start_rover.sh --build-only` includes this package.
