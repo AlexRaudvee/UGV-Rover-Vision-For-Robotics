@@ -130,6 +130,10 @@ class Settings:
     half_width: float = .15
     side_margin: float = .08
     stop_clearance: float = .30
+    # Bumper clearance at which the approach stops for an obstacle while the goal is more than
+    # rejoin_check_distance away: room to turn on the spot without backing up first (the
+    # turning circle is 0.23 m). Near the goal stop_clearance applies, to get close.
+    stop_clearance_far: float = .25
     emergency_clearance: float = .08
     sidestep_min: float = .50
     sidestep_max: float = 1.20
@@ -705,9 +709,12 @@ class Controller:
                                             goal_limited=True,
                                             stop_clearance=self.cfg.occupied_goal_clearance_m)
             self.settled_since=None
+            # Run 4 stopped 7 cm from tag 0's stand, inside the turning circle, and had to back up.
+            stop_clearance=(max(self.cfg.stop_clearance_far,self.cfg.stop_clearance)
+                            if distance>self.cfg.rejoin_check_distance else self.cfg.stop_clearance)
             if abs(error)<.20:
                 clearance = view.goal_clearance(error,distance)
-                stop_threshold = self.cfg.stop_clearance + self.cfg.distance_tolerance
+                stop_threshold = stop_clearance + self.cfg.distance_tolerance
                 # Only plan around an obstacle if it would bring the rover within
                 # the stopping threshold before or at the goal.
                 gap_threshold = min(self.cfg.gap_lookahead, distance + stop_threshold)
@@ -716,7 +723,8 @@ class Controller:
                 if clearance <= stop_threshold:
                     self.note_clearance('stop', view, stop_threshold, error, gap=view.gap_options)
                     self.leg_heading=heading;self.change('STOP',now,'Stopping before obstacle');return 0.,0.
-            return self.forward(pose,view,heading,distance,self.cfg.speed,goal_limited=True)
+            return self.forward(pose,view,heading,distance,self.cfg.speed,goal_limited=True,
+                                stop_clearance=stop_clearance)
         if self.state=='STOP':
             if abs(measured_speed)>.05:return 0.,0.
             if self.settled_since is None:self.settled_since=now

@@ -9,7 +9,8 @@ curling_controller:
     half_length: 0.125             # Chassis footprint, metres, including tyres.
     half_width: 0.11
     side_margin: 0.06
-    stop_clearance: 0.05          # Front bumper to obstacle.
+    stop_clearance: 0.05          # Front bumper to obstacle within 1 m of the goal (get close).
+    stop_clearance_far: 0.25      # ... and further from the goal: room to turn without backing up (run 4: 7 cm from tag 0's stand).
     emergency_clearance: 0.03
     sidestep_min: 0.50
     sidestep_max: 1.00
