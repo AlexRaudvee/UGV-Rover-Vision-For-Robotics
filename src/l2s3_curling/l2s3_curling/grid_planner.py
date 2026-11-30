@@ -342,7 +342,8 @@ class PlanningController:
         if view.clearance(0., margin) < self.cfg.emergency_clearance:
             return self.back_up(pose, view, now, 'Emergency front clearance')
         if self.state == 'BACKUP':
-            if view.rotation_clear() and view.clearance(0., margin) > self.cfg.stop_clearance:
+            if (view.rotation_clear() and not self.remembered_in_turning_circle(pose)
+                    and view.clearance(0., margin) > self.cfg.stop_clearance):
                 self.backoff_start = None
                 self.route, self.replan_reason = None, 'backed up'
                 self.change('APPROACH', now, 'Backed up; replanning')
@@ -374,6 +375,10 @@ class PlanningController:
             target = self.goal
         error = wrap(math.atan2(target[1] - pose[1], target[0] - pose[0]) - pose[2])
         if abs(error) > g.turn_in_place:
+            if self.remembered_in_turning_circle(pose):
+                # Something remembered from the last few seconds is inside the turning circle,
+                # even if the latest scan misses it: back straight up rather than spin or arc.
+                return self.back_up(pose, view, now, 'Remembered obstacle inside the turning circle')
             if view.rotation_clear():
                 speed = min(cfg.angular_speed, math.sqrt(2 * cfg.angular_acceleration * abs(error)),
                             max(.10, 1.8 * abs(error)))
@@ -421,6 +426,17 @@ class PlanningController:
             self.decision = dict(kind='plan', check='no_route', route=self.route_info)
             self.change('WAIT', now, 'No route to the goal in the current map; waiting for it to change')
         return 0., 0.
+
+    def remembered_in_turning_circle(self, pose):
+        """An obstacle seen in the last memory_s seconds lies within the turning circle (plus
+        half a grid cell: memory points are cell centres). On 30 Nov another rover beside the goal was in the planner's memory
+        19 cm from the centre, but not in the latest scan (it moved, and much of it is below
+        the LiDAR plane): the rover turned on the spot and hit it."""
+        points = self.memory.points(self.now)
+        if not len(points):
+            return False
+        reach = self.cfg.radius + self.grid.resolution / 2
+        return bool(np.min(np.linalg.norm(points - pose[:2], axis=1)) < reach)
 
     def back_up(self, pose, view, now, why):
         """Straight back at BACKOFF_SPEED, re-checking behind, by at most BACKOFF_M."""
