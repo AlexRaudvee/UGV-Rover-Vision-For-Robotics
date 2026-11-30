@@ -84,10 +84,37 @@ def test_blocked_nudge_finishes_where_it_is():
 
 
 @pytest.mark.parametrize('make, before', [(reactive, .41), (planning, .34)], ids=['reactive', 'planner'])
-def test_occupied_goal_creeps_as_close_as_the_obstacle_allows(make, before):
+def test_occupied_goal_creeps_closer_but_keeps_the_body_margin(make, before):
     # A box on the goal: it used to end at the standoff (10 cm bumper gap / 16.5 cm centre clearance).
     run = simulate(box(3.05, 0.), make, seconds=200., **DRIFT)
     assert run['state'] == 'GOAL_OCCUPIED', summary(run)
     assert 'as close as the obstacle allows' in run['reason'], summary(run)
-    assert run['distance'] < before - .03, summary(run)
-    assert run['closest'] > 0, summary(run)
+    # The body margin keeps 8 cm more from the box: the planner may end a few cm further than its old
+    # standoff (0.37 vs 0.34 m), the reactive one still closer (0.41 m before).
+    assert run['distance'] < before + .05, summary(run)
+    assert run['closest'] > deployed_settings().body_margin_m - .03, summary(run)
+
+
+def body_clearance(path, centre, size, cfg):
+    """Closest our footprint came to another rover's real (square) body, over a run's path."""
+    best = math.inf
+    corners = box(centre[0], centre[1], size)
+    for pose in path:
+        local = (corners - pose[:2]) @ np.array([[math.cos(pose[2]), -math.sin(pose[2])],
+                                                 [math.sin(pose[2]), math.cos(pose[2])]])
+        inside = np.maximum(abs(local[:, 0]) - cfg.half_length, abs(local[:, 1]) - cfg.half_width)
+        best = min(best, float(inside.min()))
+    return best
+
+
+@pytest.mark.parametrize('make', [reactive, planning], ids=['reactive', 'planner'])
+@pytest.mark.parametrize('offset', [(0., .30), (.30, 0.), (.05, -.29)], ids=['beside', 'past', 'beside_right'])
+def test_centring_never_touches_a_rover_the_lidar_only_partly_sees(make, offset):
+    # 30 Nov: centring nudges ran into a rover beside the goal. Its body is 24.5 cm wide; the
+    # LiDAR slice only meets a 10 cm top structure.
+    from sim_field import GOAL
+    centre = (GOAL[0] + offset[0], GOAL[1] + offset[1])
+    cfg = deployed_settings()
+    run = simulate(box(centre[0], centre[1], .10), make, seconds=200., **DRIFT)
+    assert run['state'] in ('DONE', 'GOAL_OCCUPIED'), summary(run)
+    assert body_clearance(run['path'], centre, .245, cfg) > .01, summary(run)

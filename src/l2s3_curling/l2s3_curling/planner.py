@@ -165,6 +165,10 @@ class Settings:
     centre_hold_s: float = 2.
     centre_attempts: int = 4
     centre_speed: float = .05
+    # Other rovers are wider than the one LiDAR slice that hits them (wheels and chassis below
+    # the scan plane): centring nudges, the occupied-goal creep and centring turns keep this
+    # much more from every LiDAR point (30 Nov: centring nudges ran into a rover beside the goal).
+    body_margin_m: float = .08
     settle_time: float = .25
     minimum_coverage: float = .65
     mission_timeout: float = 180.
@@ -616,15 +620,34 @@ class Centring:
         if remaining <= .005:
             self.phase = 'hold'
             return 0., 0., 'Centring: nudge done, measuring again'
-        clear = (view.clearance(0., cfg.gap_margin) > cfg.emergency_clearance + .01 if self.direction > 0
-                 else view.rear_clear(.10))
-        if not clear:
+        room = nudge_room(view, cfg, self.direction)
+        if room <= .01:
             self.done, self.note = True, '; nudge blocked'
             self.result = float(np.linalg.norm(np.asarray(goal, float) - pose[:2]))
             return 0., 0., 'Centring: nudge blocked, finishing here'
+        remaining = min(remaining, room)
         speed = min(cfg.centre_speed, max(.02, remaining))
         return (self.direction * speed, float(np.clip(1.5 * wrap(self.move_heading - pose[2]), -.2, .2)),
                 f'Centring: nudging {100 * remaining:.0f} cm {"forward" if self.direction > 0 else "back"}')
+
+
+def nudge_room(view, cfg, direction):
+    """Free travel for a centring nudge (forward +1, back -1): to the nearest LiDAR point in a
+    corridor widened by the body margin, less the body margin."""
+    p = view.points
+    width = cfg.half_width + cfg.side_margin + cfg.body_margin_m / 2
+    if direction > 0:
+        ahead = (p[:, 0] > cfg.half_length - .02) & (abs(p[:, 1]) < width)
+        gap = float(p[ahead, 0].min()) - cfg.half_length if ahead.any() else math.inf
+    else:
+        behind = (p[:, 0] < -cfg.half_length + .02) & (abs(p[:, 1]) < width)
+        gap = -float(p[behind, 0].max()) - cfg.half_length if behind.any() else math.inf
+    return gap - cfg.body_margin_m
+
+
+def centring_turn_clear(view, cfg):
+    """Nothing within the turning circle plus the body margin (another rover's wheels)."""
+    return not np.any(np.linalg.norm(view.points, axis=1) < cfg.radius + cfg.body_margin_m)
 
 
 def start_occupied_centring(controller, now):
@@ -787,7 +810,8 @@ class Controller:
             return 0.,0.
         if not self.active:return 0.,0.   # ended inside the arrival check (occupied goal)
         if self.state=='CENTRE':
-            v,w,self.reason=self.centring.step(pose,self.goal,view,now,yaw_rate,measured_speed,view.rotation_clear())
+            v,w,self.reason=self.centring.step(pose,self.goal,view,now,yaw_rate,measured_speed,
+                                               centring_turn_clear(view,self.cfg))
             return v,w
         if now-self.started>self.cfg.mission_timeout:return self.fail('Mission timeout')
         # Closest approach so far, and when it last got 3 cm closer than at the previous mark

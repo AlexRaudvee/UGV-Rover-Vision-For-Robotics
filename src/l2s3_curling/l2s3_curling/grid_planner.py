@@ -24,7 +24,7 @@ import time
 import numpy as np
 
 from .planner import (ARC_SPEED, BACKOFF_GIVE_UP_S, BACKOFF_M, BACKOFF_SPEED, Settings, centring_arrival,
-                      start_occupied_centring, wrap)
+                      centring_turn_clear, start_occupied_centring, wrap)
 
 _NEIGHBOURS = ((-1, 0, 1.), (1, 0, 1.), (0, -1, 1.), (0, 1, 1.),
                (-1, -1, math.sqrt(2)), (-1, 1, math.sqrt(2)), (1, -1, math.sqrt(2)), (1, 1, math.sqrt(2)))
@@ -321,7 +321,8 @@ class PlanningController:
             return 0., 0.          # ended inside the arrival check (occupied goal)
         if self.state == 'CENTRE':
             self.memory.add(view, now)
-            turn_ok = view.rotation_clear() and not self.remembered_in_turning_circle(pose)
+            turn_ok = (centring_turn_clear(view, self.cfg)
+                       and not self.remembered_in_turning_circle(pose, self.cfg.body_margin_m))
             v, w, self.reason = self.centring.step(pose, self.goal, view, now, yaw_rate, measured_speed, turn_ok)
             return v, w
         if now - self.started > self.cfg.mission_timeout:
@@ -432,7 +433,7 @@ class PlanningController:
             self.change('WAIT', now, 'No route to the goal in the current map; waiting for it to change')
         return 0., 0.
 
-    def remembered_in_turning_circle(self, pose):
+    def remembered_in_turning_circle(self, pose, extra=0.):
         """An obstacle seen in the last memory_s seconds lies within the turning circle (plus
         half a grid cell: memory points are cell centres). On 30 Nov another rover beside the goal was in the planner's memory
         19 cm from the centre, but not in the latest scan (it moved, and much of it is below
@@ -440,7 +441,7 @@ class PlanningController:
         points = self.memory.points(self.now)
         if not len(points):
             return False
-        reach = self.cfg.radius + self.grid.resolution / 2
+        reach = self.cfg.radius + self.grid.resolution / 2 + extra
         return bool(np.min(np.linalg.norm(points - pose[:2], axis=1)) < reach)
 
     def back_up(self, pose, view, now, why):
