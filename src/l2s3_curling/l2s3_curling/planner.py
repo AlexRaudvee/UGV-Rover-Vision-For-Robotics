@@ -552,8 +552,11 @@ class Centring:
     otherwise nudge towards it and measure again.
     """
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, occupied=False):
         self.cfg = cfg
+        # Occupied goal: creep towards it until blocked, then end as GOAL_OCCUPIED (as close
+        # as the obstacle allows) unless the goal itself comes within centre_tolerance_m.
+        self.occupied = occupied
         self.phase, self.samples, self.hold_since, self.last = 'hold', [], None, None
         self.attempts, self.done, self.result, self.note = 0, False, None, ''
 
@@ -617,10 +620,22 @@ class Centring:
                  else view.rear_clear(.10))
         if not clear:
             self.done, self.note = True, '; nudge blocked'
+            self.result = float(np.linalg.norm(np.asarray(goal, float) - pose[:2]))
             return 0., 0., 'Centring: nudge blocked, finishing here'
         speed = min(cfg.centre_speed, max(.02, remaining))
         return (self.direction * speed, float(np.clip(1.5 * wrap(self.move_heading - pose[2]), -.2, .2)),
                 f'Centring: nudging {100 * remaining:.0f} cm {"forward" if self.direction > 0 else "back"}')
+
+
+def start_occupied_centring(controller, now):
+    """Goal occupied: creep as close as the obstacle allows instead of ending at the standoff.
+    With centring off (code default) this ends at once as before."""
+    cfg = controller.cfg
+    if cfg.centre_tolerance_m >= cfg.goal_tolerance_m:
+        return False
+    controller.centring = Centring(cfg, occupied=True)
+    controller.change('CENTRE', now, 'Goal occupied: creeping as close as the obstacle allows')
+    return True
 
 
 def centring_arrival(controller, distance, now, source):
@@ -630,6 +645,10 @@ def centring_arrival(controller, distance, now, source):
     if controller.state == 'CENTRE':
         centring = controller.centring
         if centring.done:
+            if centring.occupied and centring.result > cfg.centre_tolerance_m:
+                controller.change('GOAL_OCCUPIED', now, f'Goal occupied: stopped {centring.result:.3f} m from it, '
+                                  f'as close as the obstacle allows ({centring.attempts} nudge(s){centring.note})')
+                return False
             controller.change('DONE', now, f'{source} target reached: centred {centring.result:.3f} m from '
                               f'the goal after {centring.attempts} nudge(s){centring.note}')
             return True
@@ -766,6 +785,7 @@ class Controller:
         distance=float(np.linalg.norm(self.goal-pose[:2])) if arrival_distance is None else arrival_distance
         if self.finish_if_at_goal(distance,now,'Estimated' if arrival_distance is None else 'FUSED'):
             return 0.,0.
+        if not self.active:return 0.,0.   # ended inside the arrival check (occupied goal)
         if self.state=='CENTRE':
             v,w,self.reason=self.centring.step(pose,self.goal,view,now,yaw_rate,measured_speed,view.rotation_clear())
             return v,w
@@ -809,8 +829,9 @@ class Controller:
                             return 0.,0.
                         if self.settled_since is None:self.settled_since=now
                         if now-self.settled_since>=self.cfg.settle_time:
-                            self.change('GOAL_OCCUPIED',now,
-                                'Goal occupied; stopped with 10 cm bumper clearance')
+                            if not start_occupied_centring(self,now):
+                                self.change('GOAL_OCCUPIED',now,
+                                    'Goal occupied; stopped with 10 cm bumper clearance')
                         return 0.,0.
                     if view.rejoin_clear(error,standoff):
                         self.settled_since=None

@@ -23,7 +23,8 @@ import time
 
 import numpy as np
 
-from .planner import ARC_SPEED, BACKOFF_GIVE_UP_S, BACKOFF_M, BACKOFF_SPEED, Settings, centring_arrival, wrap
+from .planner import (ARC_SPEED, BACKOFF_GIVE_UP_S, BACKOFF_M, BACKOFF_SPEED, Settings, centring_arrival,
+                      start_occupied_centring, wrap)
 
 _NEIGHBOURS = ((-1, 0, 1.), (1, 0, 1.), (0, -1, 1.), (0, 1, 1.),
                (-1, -1, math.sqrt(2)), (-1, 1, math.sqrt(2)), (1, -1, math.sqrt(2)), (1, 1, math.sqrt(2)))
@@ -316,6 +317,8 @@ class PlanningController:
         distance = float(np.linalg.norm(self.goal - pose[:2])) if arrival_distance is None else arrival_distance
         if self.finish_if_at_goal(distance, now, 'Estimated' if arrival_distance is None else 'FUSED'):
             return 0., 0.
+        if not self.active:
+            return 0., 0.          # ended inside the arrival check (occupied goal)
         if self.state == 'CENTRE':
             self.memory.add(view, now)
             turn_ok = view.rotation_clear() and not self.remembered_in_turning_circle(pose)
@@ -421,7 +424,8 @@ class PlanningController:
                 self.settled_since = now
             if now - self.settled_since >= self.cfg.settle_time:
                 self.decision = dict(kind='plan', check='goal_occupied', route=self.route_info)
-                self.change('GOAL_OCCUPIED', now, 'Goal occupied; stopped beside it with bumper clearance')
+                if not start_occupied_centring(self, now):
+                    self.change('GOAL_OCCUPIED', now, 'Goal occupied; stopped beside it with bumper clearance')
             return 0., 0.
         if self.state != 'WAIT':
             self.decision = dict(kind='plan', check='no_route', route=self.route_info)

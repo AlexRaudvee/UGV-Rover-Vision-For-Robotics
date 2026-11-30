@@ -6,8 +6,8 @@ curling_controller:
     speed: 0.5                    # Cruise ceiling in m/s; braking and coverage can reduce the command.
     avoidance_speed: 0.2
     angular_speed: 0.8
-    half_length: 0.125             # Chassis footprint, metres, including tyres.
-    half_width: 0.11
+    half_length: 0.1225            # Chassis footprint incl. tyres: measured 23.5 x 24.5 cm (30 Nov), both halves 12.25 cm.
+    half_width: 0.1225
     side_margin: 0.06
     stop_clearance: 0.05          # Front bumper to obstacle within 1 m of the goal (get close).
     stop_clearance_far: 0.25      # ... and further from the goal: room to turn without backing up (run 4: 7 cm from tag 0's stand).
@@ -40,7 +40,7 @@ curling_controller:
     gap_exit: 0.50                # Drive this far beyond the obstacles before rejoining.
     gap_side_window: 0.60         # Obstacles must lie within this distance on both sides.
     obstacle_length: 0.50         # Longest obstacle the drive through must clear.
-    gap_margin: 0.02              # Room each side in a gap; smallest gap 2 * (half_width + gap_margin) = 0.26 m.
+    gap_margin: 0.02              # Room each side in a gap; smallest gap 2 * (half_width + gap_margin) = 0.285 m.
     input_timeout: 1.5            # LiDAR, gyro and odometry age/receipt allowance.
     scan_memory_s: 0.30
     control_rate: 20.0

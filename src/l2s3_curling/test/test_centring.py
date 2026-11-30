@@ -81,3 +81,13 @@ def test_blocked_nudge_finishes_where_it_is():
         if not c.active:
             break
     assert c.state == 'DONE' and 'blocked' in c.reason
+
+
+@pytest.mark.parametrize('make, before', [(reactive, .41), (planning, .34)], ids=['reactive', 'planner'])
+def test_occupied_goal_creeps_as_close_as_the_obstacle_allows(make, before):
+    # A box on the goal: it used to end at the standoff (10 cm bumper gap / 16.5 cm centre clearance).
+    run = simulate(box(3.05, 0.), make, seconds=200., **DRIFT)
+    assert run['state'] == 'GOAL_OCCUPIED', summary(run)
+    assert 'as close as the obstacle allows' in run['reason'], summary(run)
+    assert run['distance'] < before - .03, summary(run)
+    assert run['closest'] > 0, summary(run)
