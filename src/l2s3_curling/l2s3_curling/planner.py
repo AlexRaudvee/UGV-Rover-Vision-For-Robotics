@@ -155,6 +155,16 @@ class Settings:
     heading_tolerance: float = .04
     distance_tolerance: float = .035
     goal_tolerance_m: float = .08
+    # Final centring: once within goal_tolerance_m, stand still for centre_hold_s, average the
+    # goal offset, and nudge (turn to face it when the turning circle is clear, then a short
+    # straight drive at centre_speed) until within centre_tolerance_m, at most
+    # centre_attempts nudges. centre_tolerance_m at or above goal_tolerance_m turns it off
+    # (the code default, whatever goal_tolerance_m is: DONE at the tolerance edge, as before;
+    # controller.yaml turns it on).
+    centre_tolerance_m: float = 1.
+    centre_hold_s: float = 2.
+    centre_attempts: int = 4
+    centre_speed: float = .05
     settle_time: float = .25
     minimum_coverage: float = .65
     mission_timeout: float = 180.
@@ -534,6 +544,106 @@ class View:
         return all(any(s.observed(p+self.pose[:2]) for s in self.scans) for p in far)
 
 
+class Centring:
+    """Put the goal under the rover's centre after arriving within the goal tolerance.
+
+    Run 2 on 30 Nov stopped on the 8 cm edge of the tolerance circle. Here: hold still,
+    average the goal offset (the EKF wobbles a few cm), finish within centre_tolerance_m,
+    otherwise nudge towards it and measure again.
+    """
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.phase, self.samples, self.hold_since, self.last = 'hold', [], None, None
+        self.attempts, self.done, self.result, self.note = 0, False, None, ''
+
+    def step(self, pose, goal, view, now, yaw_rate, measured_speed, turn_ok):
+        """Returns (v, w, reason)."""
+        cfg = self.cfg
+        if self.last is not None and now - self.last > .5:
+            # Paused (camera search, input hold): measure again from standing still.
+            self.phase, self.samples, self.hold_since = 'hold', [], None
+        self.last = now
+        if self.phase == 'hold':
+            if abs(measured_speed) > .02 or abs(yaw_rate) > .05:
+                self.samples, self.hold_since = [], None
+                return 0., 0., 'Centring: settling before measuring'
+            if self.hold_since is None:
+                self.hold_since = now
+            self.samples.append(np.asarray(goal, float) - pose[:2])
+            if now - self.hold_since < cfg.centre_hold_s:
+                return 0., 0., f'Centring: averaging the position ({now - self.hold_since:.1f} s)'
+            offset = np.mean(self.samples, axis=0)
+            self.result = float(np.linalg.norm(offset))
+            self.samples, self.hold_since = [], None
+            if self.result <= cfg.centre_tolerance_m or self.attempts >= cfg.centre_attempts:
+                self.done = True
+                return 0., 0., f'Centring: {self.result:.3f} m from the goal'
+            self.attempts += 1
+            heading = pose[2]
+            angle = math.atan2(offset[1], offset[0])
+            forward = abs(wrap(angle - heading)) <= math.pi / 2
+            if turn_ok:
+                self.face = angle if forward else wrap(angle + math.pi)
+                self.distance, self.direction = min(self.result, .15), (1 if forward else -1)
+                self.phase = 'turn'
+            else:
+                # Turning is not safe here: correct the part of the offset along the heading.
+                along = float(offset @ np.array([math.cos(heading), math.sin(heading)]))
+                self.distance, self.direction = min(abs(along), .15), (1 if along >= 0 else -1)
+                self.start, self.move_heading, self.phase = pose[:2].copy(), heading, 'move'
+            return 0., 0., f'Centring: {self.result:.3f} m off, nudge {self.attempts}'
+        if self.phase == 'turn':
+            error = wrap(self.face - pose[2])
+            if not turn_ok:
+                self.phase = 'hold'          # something came close: measure again, then decide
+                return 0., 0., 'Centring: turning circle not clear'
+            if abs(error) <= math.radians(2):
+                if abs(yaw_rate) < .05:
+                    self.start, self.move_heading, self.phase = pose[:2].copy(), pose[2], 'move'
+                    return 0., 0., 'Centring: facing the goal'
+                return 0., 0., 'Centring: settling the turn'
+            turn = float(np.clip(1.5 * error, -.3, .3))
+            if abs(turn) < .08:
+                turn = math.copysign(.08, error)
+            return 0., turn, f'Centring: turning {math.degrees(error):+.0f} degrees'
+        # move
+        direction = np.array([math.cos(self.move_heading), math.sin(self.move_heading)])
+        remaining = self.distance - self.direction * float((pose[:2] - self.start) @ direction)
+        if remaining <= .005:
+            self.phase = 'hold'
+            return 0., 0., 'Centring: nudge done, measuring again'
+        clear = (view.clearance(0., cfg.gap_margin) > cfg.emergency_clearance + .01 if self.direction > 0
+                 else view.rear_clear(.10))
+        if not clear:
+            self.done, self.note = True, '; nudge blocked'
+            return 0., 0., 'Centring: nudge blocked, finishing here'
+        speed = min(cfg.centre_speed, max(.02, remaining))
+        return (self.direction * speed, float(np.clip(1.5 * wrap(self.move_heading - pose[2]), -.2, .2)),
+                f'Centring: nudging {100 * remaining:.0f} cm {"forward" if self.direction > 0 else "back"}')
+
+
+def centring_arrival(controller, distance, now, source):
+    """Shared arrival rule for both controllers: DONE at the tolerance edge (centring off), or
+    start centring there and declare DONE once the Centring has finished."""
+    cfg = controller.cfg
+    if controller.state == 'CENTRE':
+        centring = controller.centring
+        if centring.done:
+            controller.change('DONE', now, f'{source} target reached: centred {centring.result:.3f} m from '
+                              f'the goal after {centring.attempts} nudge(s){centring.note}')
+            return True
+        return False
+    if distance <= cfg.goal_tolerance_m + 1e-9:
+        if cfg.centre_tolerance_m >= cfg.goal_tolerance_m:
+            controller.change('DONE', now, f'{source} target reached: {distance:.3f} m '
+                              f'<= {cfg.goal_tolerance_m:.3f} m')
+            return True
+        controller.centring = Centring(cfg)
+        controller.change('CENTRE', now, f'Within {cfg.goal_tolerance_m:.2f} m: centring on the goal')
+    return False
+
+
 class Controller:
     def __init__(self,cfg=None):
         self.cfg=cfg or Settings();self.state='IDLE';self.reason='Call start when LiDAR, gyro and odometry are available'
@@ -577,11 +687,7 @@ class Controller:
             return False
         if not math.isfinite(distance) or distance<0:
             raise ValueError('Goal distance must be finite and nonnegative')
-        if distance<=self.cfg.goal_tolerance_m+1e-9:
-            self.change('DONE',now,f'{source} target reached: {distance:.3f} m '
-                        f'<= {self.cfg.goal_tolerance_m:.3f} m')
-            return True
-        return False
+        return centring_arrival(self,distance,now,source)
 
     def speed_limit(self,available,ceiling,age):
         a=self.cfg.braking_deceleration;t=self.cfg.reaction_time+age
@@ -660,6 +766,9 @@ class Controller:
         distance=float(np.linalg.norm(self.goal-pose[:2])) if arrival_distance is None else arrival_distance
         if self.finish_if_at_goal(distance,now,'Estimated' if arrival_distance is None else 'FUSED'):
             return 0.,0.
+        if self.state=='CENTRE':
+            v,w,self.reason=self.centring.step(pose,self.goal,view,now,yaw_rate,measured_speed,view.rotation_clear())
+            return v,w
         if now-self.started>self.cfg.mission_timeout:return self.fail('Mission timeout')
         # Closest approach so far, and when it last got 3 cm closer than at the previous mark
         # (a steady approach gains about 1 cm per step, which must count too).

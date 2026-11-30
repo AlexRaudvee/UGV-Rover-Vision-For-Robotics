@@ -23,7 +23,7 @@ import time
 
 import numpy as np
 
-from .planner import ARC_SPEED, BACKOFF_GIVE_UP_S, BACKOFF_M, BACKOFF_SPEED, Settings, wrap
+from .planner import ARC_SPEED, BACKOFF_GIVE_UP_S, BACKOFF_M, BACKOFF_SPEED, Settings, centring_arrival, wrap
 
 _NEIGHBOURS = ((-1, 0, 1.), (1, 0, 1.), (0, -1, 1.), (0, 1, 1.),
                (-1, -1, math.sqrt(2)), (-1, 1, math.sqrt(2)), (1, -1, math.sqrt(2)), (1, 1, math.sqrt(2)))
@@ -203,11 +203,7 @@ class PlanningController:
             return False
         if not math.isfinite(distance) or distance < 0:
             raise ValueError('Goal distance must be finite and nonnegative')
-        if distance <= self.cfg.goal_tolerance_m + 1e-9:
-            self.change('DONE', now, f'{source} target reached: {distance:.3f} m '
-                        f'<= {self.cfg.goal_tolerance_m:.3f} m')
-            return True
-        return False
+        return centring_arrival(self, distance, now, source)
 
     def speed_limit(self, available, ceiling, age):
         a, t = self.cfg.braking_deceleration, self.cfg.reaction_time + age
@@ -320,6 +316,11 @@ class PlanningController:
         distance = float(np.linalg.norm(self.goal - pose[:2])) if arrival_distance is None else arrival_distance
         if self.finish_if_at_goal(distance, now, 'Estimated' if arrival_distance is None else 'FUSED'):
             return 0., 0.
+        if self.state == 'CENTRE':
+            self.memory.add(view, now)
+            turn_ok = view.rotation_clear() and not self.remembered_in_turning_circle(pose)
+            v, w, self.reason = self.centring.step(pose, self.goal, view, now, yaw_rate, measured_speed, turn_ok)
+            return v, w
         if now - self.started > self.cfg.mission_timeout:
             return self.fail('Mission timeout')
         if (np.linalg.norm(pose[:2] - self.progress_pose[:2]) > .03

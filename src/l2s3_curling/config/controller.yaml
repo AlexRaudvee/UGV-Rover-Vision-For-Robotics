@@ -28,6 +28,7 @@ curling_controller:
     reaction_time: 0.20           # Added to measured scan age when calculating braking distance.
     heading_tolerance: 0.04       # Radians, about 2.3 degrees.
     distance_tolerance: 0.035
+    centre_tolerance_m: 0.03      # Then centre: average 2 s, nudge until the goal is within 3 cm of the rover centre (max 4 nudges).
     goal_tolerance_m: 0.08        # Finish from any active state when the validated FUSED pose is this close.
     settle_time: 0.25
     minimum_coverage: 0.65

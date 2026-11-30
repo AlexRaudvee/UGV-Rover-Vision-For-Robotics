@@ -29,7 +29,13 @@ never starts a mission. Call the start service explicitly.
    If no goal-bounded move fits within 1 m of the goal, wait 5 s and then look
    around as below. (It used to hold there until the mission timeout: a row of
    boxes 0.55 m before the goal, `test/test_cluttered_goal.py`.)
-6. REJOIN by steering directly to the fixed goal. Obstacle checks stop at the
+6. CENTRE (both controllers, when `centre_tolerance_m` < `goal_tolerance_m`; on in
+   `controller.yaml`): once within 8 cm, stand still for 2 s and average the goal offset;
+   within 3 cm is DONE, otherwise turn to face it (only with a clear turning circle; the
+   planner also checks its obstacle memory) and nudge straight at 5 cm/s, forward or back,
+   at most 4 times. A blocked nudge finishes where the rover is. Run 2 on 30 Nov had
+   stopped on the 8 cm edge of the tolerance circle.
+7. REJOIN by steering directly to the fixed goal. Obstacle checks stop at the
    goal footprint; obstacles farther beyond it do not trigger a bypass. Stop
    within 8 cm of the estimated goal.
 
