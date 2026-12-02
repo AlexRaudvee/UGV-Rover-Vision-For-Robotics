@@ -14,17 +14,25 @@ from test_cluttered_goal import deployed_settings
 from test_curling_gap import box
 
 
+from dataclasses import replace
+
+
+def centring_on(cfg):
+    """controller.yaml has centring off (2 Dec); these tests switch it on to keep it working."""
+    return replace(cfg, centre_tolerance_m=.03)
+
+
 def planning(cfg):
-    return PlanningController(cfg, GridSettings())
+    return PlanningController(centring_on(cfg), GridSettings())
 
 
 def reactive(cfg):
-    return Controller(cfg)
+    return Controller(centring_on(cfg))
 
 
-def test_deployed_settings_turn_centring_on():
+def test_deployed_settings_have_centring_off():
     cfg = deployed_settings()
-    assert cfg.centre_tolerance_m < cfg.goal_tolerance_m
+    assert cfg.centre_tolerance_m >= cfg.goal_tolerance_m
 
 
 @pytest.mark.parametrize('make', [reactive, planning], ids=['reactive', 'planner'])
@@ -45,7 +53,7 @@ def test_centring_off_finishes_on_the_tolerance_edge_as_before():
 
 def test_noisy_position_still_finishes_within_the_attempts():
     # The EKF wobbles: +-2 cm on every sample. Averaging over the hold keeps the nudges sane.
-    cfg = deployed_settings()
+    cfg = centring_on(deployed_settings())
     rng = np.random.default_rng(3)
     c = Controller(cfg)
     c.start(np.zeros(3), 0.)
@@ -66,7 +74,7 @@ def test_noisy_position_still_finishes_within_the_attempts():
 
 
 def test_blocked_nudge_finishes_where_it_is():
-    cfg = deployed_settings()
+    cfg = centring_on(deployed_settings())
     c = Controller(cfg)
     c.start(np.zeros(3), 0.)
     from test_curling_gap import view

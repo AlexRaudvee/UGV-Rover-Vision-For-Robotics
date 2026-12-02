@@ -29,7 +29,8 @@ curling_controller:
     heading_tolerance: 0.04       # Radians, about 2.3 degrees.
     distance_tolerance: 0.035
     body_margin_m: 0.08           # Centring/creep/turns keep this from LiDAR points: rovers are wider than their scan slice.
-    centre_tolerance_m: 0.03      # Then centre: average 2 s, nudge until the goal is within 3 cm of the rover centre (max 4 nudges).
+    centre_tolerance_m: 1.0       # Centring OFF (2 Dec: it followed EKF wobble and drove past the goal). 0.03 turns it on:
+                                  # average 2 s within 8 cm, nudge until the goal is within 3 cm (max 4 nudges).
     goal_tolerance_m: 0.08        # Finish from any active state when the validated FUSED pose is this close.
     settle_time: 0.25
     minimum_coverage: 0.65
