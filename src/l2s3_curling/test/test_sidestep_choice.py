@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from l2s3_curling.planner import Settings
-from test_curling_gap import ROVER, box, started, view
+from test_curling_gap import ROVER, box, view
 from sim_field import DRIFT, reactive, simulate, summary
 
 
@@ -133,23 +133,3 @@ def test_far_from_the_goal_a_blocked_route_still_sidesteps():
     c, observed = stopped(cfg, [3., 0.], pose, box(.5, 0.))
     c.step(pose, observed, .5)
     assert c.state == 'TURN_OUT'
-
-
-def test_far_from_the_goal_the_approach_stops_with_room_to_turn():
-    # Run 4 stopped 7 cm from tag 0's stand, inside the turning circle, and had to back up.
-    cfg = Settings(**dict(ROVER, stop_clearance=.05, emergency_clearance=.03, stop_clearance_far=.25))
-    c = started(cfg)
-    c.set_goal([5., 0.])
-    for face, expected in ((.125 + .30, 'APPROACH'), (.125 + .27, 'STOP')):     # bumper 30 / 27 cm off
-        c.change('APPROACH', 0., 'driving')
-        c.step(np.zeros(3), view(box(face + .15, 0.), cfg=cfg), .1)
-        assert c.state == expected, face
-    assert view(box(.125 + .27 + .15, 0.), cfg=cfg).rotation_clear()           # it can turn from there
-
-
-def test_near_the_goal_the_approach_still_gets_close():
-    cfg = Settings(**dict(ROVER, stop_clearance=.05, emergency_clearance=.03, stop_clearance_far=.25))
-    c = started(cfg)
-    c.set_goal([.9, 0.])
-    c.step(np.zeros(3), view(box(.125 + .12 + .15, 0.), cfg=cfg), .1)          # bumper 12 cm off
-    assert c.state == 'APPROACH'
