@@ -3,16 +3,17 @@ curling_controller:
     target_run: 0                 # 1..5: fixed curling target; 0: legacy goal_distance mission.
     decision_log_dir: run_logs/avoidance_decisions  # Relative to the rover workspace at launch.
     goal_distance: 5.0
-    speed: 0.7                    # Cruise ceiling in m/s; braking and coverage can reduce the command.
-    avoidance_speed: 0.5
-    angular_speed: 0.99
-    half_length: 0.125             # Chassis footprint, metres, including tyres.
-    half_width: 0.11
+    speed: 0.5                    # Cruise ceiling in m/s; braking and coverage can reduce the command.
+    avoidance_speed: 0.2
+    angular_speed: 0.8
+    half_length: 0.1225            # Chassis footprint incl. tyres: measured 23.5 x 24.5 cm (30 Nov), both halves 12.25 cm.
+    half_width: 0.1225
     side_margin: 0.06
-    stop_clearance: 0.10          # Front bumper to obstacle.
-    emergency_clearance: 0.05
-    sidestep_min: 0.20
-    sidestep_max: 0.50
+    stop_clearance: 0.05          # Front bumper to obstacle within 1 m of the goal (0.08 made a row of boxes before the goal impassable).
+    stop_clearance_far: 0.25      # ... and further from the goal: room to turn without backing up (run 4: 7 cm from tag 0's stand).
+    emergency_clearance: 0.03
+    sidestep_min: 0.50
+    sidestep_max: 1.00
     bypass_angle_margin_deg: 5.0  # Extra angle beyond the first clear diagonal.
     bypass_max_distance: 2.20     # Maximum length of a diagonal; goal progress caps it further.
     rejoin_check_distance: 1.0    # Check this far toward the goal, or up to the goal.
@@ -24,9 +25,12 @@ curling_controller:
     braking_deceleration: 0.5     # Command ramp assumption, not measured physical braking.
     linear_acceleration: 0.5
     angular_acceleration: 1.2
-    reaction_time: 0.10           # Added to measured scan age when calculating braking distance.
+    reaction_time: 0.20           # Added to measured scan age when calculating braking distance.
     heading_tolerance: 0.04       # Radians, about 2.3 degrees.
     distance_tolerance: 0.035
+    body_margin_m: 0.08           # Centring/creep/turns keep this from LiDAR points: rovers are wider than their scan slice.
+    centre_tolerance_m: 1.0       # Centring OFF (2 Dec: it followed EKF wobble and drove past the goal). 0.03 turns it on:
+                                  # average 2 s within 8 cm, nudge until the goal is within 3 cm (max 4 nudges).
     goal_tolerance_m: 0.08        # Finish from any active state when the validated FUSED pose is this close.
     settle_time: 0.25
     minimum_coverage: 0.65
@@ -38,7 +42,7 @@ curling_controller:
     gap_exit: 0.50                # Drive this far beyond the obstacles before rejoining.
     gap_side_window: 0.60         # Obstacles must lie within this distance on both sides.
     obstacle_length: 0.50         # Longest obstacle the drive through must clear.
-    gap_margin: 0.02              # Room each side in a gap; smallest gap 2 * (half_width + gap_margin) = 0.26 m.
+    gap_margin: 0.02              # Room each side in a gap; smallest gap 2 * (half_width + gap_margin) = 0.285 m.
     input_timeout: 1.5            # LiDAR, gyro and odometry age/receipt allowance.
     scan_memory_s: 0.30
     control_rate: 20.0

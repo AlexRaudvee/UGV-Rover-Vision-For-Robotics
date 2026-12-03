@@ -23,7 +23,8 @@ import time
 
 import numpy as np
 
-from .planner import ARC_SPEED, BACKOFF_GIVE_UP_S, BACKOFF_M, BACKOFF_SPEED, Settings, wrap
+from .planner import (ARC_SPEED, BACKOFF_GIVE_UP_S, BACKOFF_M, BACKOFF_SPEED, Settings, centring_arrival,
+                      centring_turn_clear, start_occupied_centring, wrap)
 
 _NEIGHBOURS = ((-1, 0, 1.), (1, 0, 1.), (0, -1, 1.), (0, 1, 1.),
                (-1, -1, math.sqrt(2)), (-1, 1, math.sqrt(2)), (1, -1, math.sqrt(2)), (1, 1, math.sqrt(2)))
@@ -203,11 +204,7 @@ class PlanningController:
             return False
         if not math.isfinite(distance) or distance < 0:
             raise ValueError('Goal distance must be finite and nonnegative')
-        if distance <= self.cfg.goal_tolerance_m + 1e-9:
-            self.change('DONE', now, f'{source} target reached: {distance:.3f} m '
-                        f'<= {self.cfg.goal_tolerance_m:.3f} m')
-            return True
-        return False
+        return centring_arrival(self, distance, now, source)
 
     def speed_limit(self, available, ceiling, age):
         a, t = self.cfg.braking_deceleration, self.cfg.reaction_time + age
@@ -320,6 +317,14 @@ class PlanningController:
         distance = float(np.linalg.norm(self.goal - pose[:2])) if arrival_distance is None else arrival_distance
         if self.finish_if_at_goal(distance, now, 'Estimated' if arrival_distance is None else 'FUSED'):
             return 0., 0.
+        if not self.active:
+            return 0., 0.          # ended inside the arrival check (occupied goal)
+        if self.state == 'CENTRE':
+            self.memory.add(view, now)
+            turn_ok = (centring_turn_clear(view, self.cfg)
+                       and not self.remembered_in_turning_circle(pose, self.cfg.body_margin_m))
+            v, w, self.reason = self.centring.step(pose, self.goal, view, now, yaw_rate, measured_speed, turn_ok)
+            return v, w
         if now - self.started > self.cfg.mission_timeout:
             return self.fail('Mission timeout')
         if (np.linalg.norm(pose[:2] - self.progress_pose[:2]) > .03
@@ -342,7 +347,8 @@ class PlanningController:
         if view.clearance(0., margin) < self.cfg.emergency_clearance:
             return self.back_up(pose, view, now, 'Emergency front clearance')
         if self.state == 'BACKUP':
-            if view.rotation_clear() and view.clearance(0., margin) > self.cfg.stop_clearance:
+            if (view.rotation_clear() and not self.remembered_in_turning_circle(pose)
+                    and view.clearance(0., margin) > self.cfg.stop_clearance):
                 self.backoff_start = None
                 self.route, self.replan_reason = None, 'backed up'
                 self.change('APPROACH', now, 'Backed up; replanning')
@@ -374,6 +380,10 @@ class PlanningController:
             target = self.goal
         error = wrap(math.atan2(target[1] - pose[1], target[0] - pose[0]) - pose[2])
         if abs(error) > g.turn_in_place:
+            if self.remembered_in_turning_circle(pose):
+                # Something remembered from the last few seconds is inside the turning circle,
+                # even if the latest scan misses it: back straight up rather than spin or arc.
+                return self.back_up(pose, view, now, 'Remembered obstacle inside the turning circle')
             if view.rotation_clear():
                 speed = min(cfg.angular_speed, math.sqrt(2 * cfg.angular_acceleration * abs(error)),
                             max(.10, 1.8 * abs(error)))
@@ -415,12 +425,24 @@ class PlanningController:
                 self.settled_since = now
             if now - self.settled_since >= self.cfg.settle_time:
                 self.decision = dict(kind='plan', check='goal_occupied', route=self.route_info)
-                self.change('GOAL_OCCUPIED', now, 'Goal occupied; stopped beside it with bumper clearance')
+                if not start_occupied_centring(self, now):
+                    self.change('GOAL_OCCUPIED', now, 'Goal occupied; stopped beside it with bumper clearance')
             return 0., 0.
         if self.state != 'WAIT':
             self.decision = dict(kind='plan', check='no_route', route=self.route_info)
             self.change('WAIT', now, 'No route to the goal in the current map; waiting for it to change')
         return 0., 0.
+
+    def remembered_in_turning_circle(self, pose, extra=0.):
+        """An obstacle seen in the last memory_s seconds lies within the turning circle (plus
+        half a grid cell: memory points are cell centres). On 30 Nov another rover beside the goal was in the planner's memory
+        19 cm from the centre, but not in the latest scan (it moved, and much of it is below
+        the LiDAR plane): the rover turned on the spot and hit it."""
+        points = self.memory.points(self.now)
+        if not len(points):
+            return False
+        reach = self.cfg.radius + self.grid.resolution / 2 + extra
+        return bool(np.min(np.linalg.norm(points - pose[:2], axis=1)) < reach)
 
     def back_up(self, pose, view, now, why):
         """Straight back at BACKOFF_SPEED, re-checking behind, by at most BACKOFF_M."""

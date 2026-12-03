@@ -110,10 +110,36 @@ def test_memory_forgets_obstacles_after_memory_s():
 
 @pytest.mark.parametrize('world, limit', [
     (box(GOAL[0] - .30, 0.), .20),           # box face 15 cm before the mark: used to replan forever
-    (box(GOAL[0], .27), .16),                # box face 12 cm left of the mark (29 Nov rover run: 25 cm)
+    (box(GOAL[0], .27), .18),                # box face 12 cm left of the mark (29 Nov rover run: 25 cm;
+                                             # 0.13 m on a PC, 0.16 m on the Jetson: route ties differ)
 ], ids=['face_15cm_before', 'face_12cm_left'])
 def test_box_next_to_the_goal_finishes_close(world, limit):
     run = simulate(world, planning, seconds=120., **DRIFT)
     assert run['state'] == 'GOAL_OCCUPIED', summary(run)
     assert run['distance'] <= limit, summary(run)
     assert run['closest'] > 0
+
+
+def test_does_not_turn_on_the_spot_next_to_a_remembered_obstacle():
+    # 30 Nov: another rover 19 cm from the centre was in the memory but not in the latest
+    # scan; the planner spun on the spot and hit it.
+    cfg = deployed_settings()
+    c = PlanningController(cfg)
+    c.start(np.zeros(3), 0.)
+    c.set_goal(np.array([-1., 0.]))                       # goal behind: a big turn is needed
+    beside = Lidar(np.array([[0., .19], [.02, .19], [-.02, .19]]), np.zeros(3), 0.)
+    c.step(np.zeros(3), View([beside], np.zeros(3), cfg, 0.), 0.)        # seen once, remembered
+    empty = Lidar(np.empty((0, 2)), np.zeros(3), .05)
+    v, w = c.step(np.zeros(3), View([empty], np.zeros(3), cfg, 0.), .05)  # latest scan misses it
+    assert w == 0. and v <= 0., (v, w, c.reason)
+    assert c.state == 'BACKUP' and 'Remembered obstacle' in c.reason
+
+
+def test_turns_on_the_spot_once_the_memory_is_clear():
+    cfg = deployed_settings()
+    c = PlanningController(cfg)
+    c.start(np.zeros(3), 0.)
+    c.set_goal(np.array([-1., 0.]))
+    empty = Lidar(np.empty((0, 2)), np.zeros(3), 0.)
+    v, w = c.step(np.zeros(3), View([empty], np.zeros(3), cfg, 0.), 0.)
+    assert v == 0. and abs(w) > .1
