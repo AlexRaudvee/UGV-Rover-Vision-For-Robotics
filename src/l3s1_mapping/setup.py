@@ -14,5 +14,8 @@ setup(
     ],
     install_requires=['setuptools'],
     license='Apache-2.0',
-    entry_points={'console_scripts': ['maze_tf = l3s1_mapping.maze_tf:main']},
+    entry_points={'console_scripts': [
+        'maze_tf = l3s1_mapping.maze_tf:main',
+        'maze_route = l3s1_mapping.maze_route:main',
+    ]},
 )
