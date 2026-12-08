@@ -11,3 +11,4 @@ __pycache__
 /runs/
 *.orig
 run_logs
+/rosbag/filtered_mapping_diagnostic/
