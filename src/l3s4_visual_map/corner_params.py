@@ -72,7 +72,7 @@ def main():
     parser.add_argument('base', type=Path, help='the parameter file Nav2 runs with now (it is not changed)')
     parser.add_argument('output', type=Path, help='the new parameter file to write')
     parser.add_argument('--fixes', nargs='+', choices=sorted(ALL_FIXES),
-                        default=['progress', 'inflation', 'footprint', 'teb_footprint'])
+                        default=['progress', 'turn_accel', 'inflation', 'footprint', 'teb_footprint'])
     args = parser.parse_args()
     if args.output.resolve() == args.base.resolve():
         parser.error('output must be a new file, not the base file')

@@ -21,6 +21,11 @@ FIXES = {
 }
 
 FILE_ONLY_FIXES = {
+    'turn_accel': (
+        'Turn commands may jump straight to full speed instead of creeping up from the slow measured turn rate',
+        [('controller_server', 'CONTROLLER.max_angular_accel', 40.0),
+         ('controller_server', 'CONTROLLER.acc_lim_theta', 40.0),
+         ('controller_server', 'CONTROLLER.decel_lim_theta', -40.0)]),
     'teb_footprint': (
         'TEB plans with a circle around the rover corners (0.17 m) instead of 0.10 m; needs a relaunch',
         [('controller_server', 'CONTROLLER.footprint_model.type', 'circular'),
