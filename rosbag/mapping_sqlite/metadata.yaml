@@ -1,0 +1,66 @@
+rosbag2_bagfile_information:
+  compression_format: ''
+  compression_mode: ''
+  custom_data: null
+  duration:
+    nanoseconds: 438476965346
+  files:
+  - duration:
+      nanoseconds: 438476965346
+    message_count: 47032
+    path: mapping_sqlite.db3
+    starting_time:
+      nanoseconds_since_epoch: 1793284531194788657
+  message_count: 47032
+  relative_file_paths:
+  - mapping_sqlite.db3
+  ros_distro: rosbags
+  starting_time:
+    nanoseconds_since_epoch: 1793284531194788657
+  storage_identifier: sqlite3
+  topics_with_message_count:
+  - message_count: 2
+    topic_metadata:
+      name: /tf_static
+      offered_qos_profiles: "- avoid_ros_namespace_conventions: false\n  deadline:
+        {nsec: 854775807, sec: 9223372036}\n  depth: 0\n  durability: 1\n  history:
+        3\n  lifespan: {nsec: 854775807, sec: 9223372036}\n  liveliness: 1\n  liveliness_lease_duration:
+        {nsec: 854775807, sec: 9223372036}\n  reliability: 1"
+      serialization_format: cdr
+      type: tf2_msgs/msg/TFMessage
+      type_description_hash: 
+        RIHS01_e369d0f05a23ae52508854b66f6aa0437f3449d652e8cbf22d5abe85d020f087
+  - message_count: 4342
+    topic_metadata:
+      name: /scan
+      offered_qos_profiles: "- avoid_ros_namespace_conventions: false\n  deadline:
+        {nsec: 854775807, sec: 9223372036}\n  depth: 0\n  durability: 2\n  history:
+        3\n  lifespan: {nsec: 854775807, sec: 9223372036}\n  liveliness: 1\n  liveliness_lease_duration:
+        {nsec: 854775807, sec: 9223372036}\n  reliability: 1"
+      serialization_format: cdr
+      type: sensor_msgs/msg/LaserScan
+      type_description_hash: 
+        RIHS01_64c191398013af96509d518dac71d5164f9382553fce5c1f8cca5be7924bd828
+  - message_count: 34114
+    topic_metadata:
+      name: /tf
+      offered_qos_profiles: "- avoid_ros_namespace_conventions: false\n  deadline:
+        {nsec: 854775807, sec: 9223372036}\n  depth: 0\n  durability: 2\n  history:
+        3\n  lifespan: {nsec: 854775807, sec: 9223372036}\n  liveliness: 1\n  liveliness_lease_duration:
+        {nsec: 854775807, sec: 9223372036}\n  reliability: 1"
+      serialization_format: cdr
+      type: tf2_msgs/msg/TFMessage
+      type_description_hash: 
+        RIHS01_e369d0f05a23ae52508854b66f6aa0437f3449d652e8cbf22d5abe85d020f087
+  - message_count: 8574
+    topic_metadata:
+      name: /odom
+      offered_qos_profiles: "- avoid_ros_namespace_conventions: false\n  deadline:
+        {nsec: 854775807, sec: 9223372036}\n  depth: 0\n  durability: 2\n  history:
+        3\n  lifespan: {nsec: 854775807, sec: 9223372036}\n  liveliness: 1\n  liveliness_lease_duration:
+        {nsec: 854775807, sec: 9223372036}\n  reliability: 1"
+      serialization_format: cdr
+      type: nav_msgs/msg/Odometry
+      type_description_hash: 
+        RIHS01_3cc97dc7fb7502f8714462c526d369e35b603cfc34d946e3f2eda2766dfec6e0
+  version: 8
