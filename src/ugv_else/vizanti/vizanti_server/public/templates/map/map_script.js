@@ -71,7 +71,6 @@ icons["raw"] = await imageToDataURL("assets/rawmap.svg");
 let listener = undefined;
 let map_topic = undefined;
 let map_data = undefined;
-let new_map_data = undefined;
 
 let received_msg = undefined;
 
@@ -79,13 +78,6 @@ let received_msg = undefined;
 const temp_canvas = document.createElement('canvas');
 
 const worker_thread = new Worker(`${base_url}/templates/map/map_worker.js`);
-const map_canvas = document.createElement('canvas');
-
-//offscreen rendering is currently half broken in firefox
-//https://bugzilla.mozilla.org/show_bug.cgi?id=1833496
-const offscreen_canvas = map_canvas.transferControlToOffscreen();
-worker_thread.postMessage({	canvas: offscreen_canvas}, [offscreen_canvas]);
-
 const selectionbox = document.getElementById("{uniqueID}_topic");
 const icon = document.getElementById("{uniqueID}_icon").getElementsByTagName('img')[0];
 
@@ -197,6 +189,11 @@ async function drawMap(){
 	if(!map_data)
 		return;
 
+	if(map_data.header.frame_id !== tf.fixed_frame && !tf.absoluteTransforms[map_data.header.frame_id]){
+		ctx.clearRect(0, 0, canvas.width, canvas.height);
+		return;
+	}
+
 	const map_width = view.getMapUnitsInPixels(
 		temp_canvas.width * map_data.info.resolution
 	);
@@ -221,7 +218,7 @@ async function drawMap(){
 		y: tf_pose.translation.y,
 	});
 
-	const yaw = tf_pose.rotation.toEuler().h;
+	const yaw = new Quaternion(tf_pose.rotation).toEuler().h;
 
 	ctx.clearRect(0, 0, canvas.width, canvas.height);
 	ctx.imageSmoothingEnabled = false;
@@ -258,56 +255,47 @@ function connect(){
 
 	status.setWarn("No data received.");
 
-	worker_thread.onmessage = (e) => {
-		setTimeout(()=>{
-
-			const img = e.data.image
-			temp_canvas.width = img.width
-			temp_canvas.height = img.height
-			temp_canvas.getContext('2d', { colorSpace: 'srgb' }).putImageData(img, 0, 0);
-			map_data = new_map_data;
-			drawMap();
-			status.setOK();
-		},12);
+	worker_thread.onmessage = ({ data: {image, map} }) => {
+		if(map.topic !== topic) return;
+		temp_canvas.width = image.width;
+		temp_canvas.height = image.height;
+		temp_canvas.getContext('2d').putImageData(image, 0, 0);
+		map_data = map;
+		drawMap();
+		status.setOK();
 	};
-	
-	listener = map_topic.subscribe((msg) => {
 
+	listener = map_topic.subscribe((msg) => {
 		if(msg.info.width == 0 || msg.info.height == 0){
 			status.setWarn("Received empty map.");
 			return;
 		}
 
-		if(msg.header.frame_id == ""){
-			status.setWarn("Transform frame is an empty string, falling back to fixed frame. Fix your publisher ;)");
-			msg.header.frame_id = tf.fixed_frame;
-		}
-
-		if(!tf.absoluteTransforms[msg.header.frame_id]){
-			status.setError("Required transform frame \""+msg.header.frame_id+"\" not found.");
-			return;
-		}
-
-		queueWorkerMsg(msg);
+		msg.header.frame_id ||= tf.fixed_frame;
 		received_msg = msg;
+		queueWorkerMsg(msg);
 	});
 
 	saveSettings();
 }
 
 function queueWorkerMsg(msg){
-	msg.pose = tf.transformPose(
+	if(!msg) return;
+	if(msg.header.frame_id !== tf.fixed_frame && !tf.absoluteTransforms[msg.header.frame_id]){
+		status.setWarn("Waiting for transform from " + msg.header.frame_id + " to " + tf.fixed_frame);
+		return;
+	}
+
+	const pose = tf.transformPose(
 		msg.header.frame_id,
 		tf.fixed_frame,
 		msg.info.origin.position,
 		msg.info.origin.orientation
 	);
 
-	new_map_data = msg;
-	map_data = undefined;
-
 	worker_thread.postMessage({
-		map_msg: msg,
+		map: {topic, info: msg.info, header: msg.header, pose},
+		data: msg.data,
 		colour_scheme: colourSchemeBox.value,
 	});
 }
@@ -343,6 +331,7 @@ colourSchemeBox.addEventListener("change", (event) => {
 selectionbox.addEventListener("change", (event) => {
 	topic = selectionbox.value;
 
+	received_msg = undefined;
 	map_data = undefined;
 	ctx.clearRect(0, 0, canvas.width, canvas.height);
 	ctx.imageSmoothingEnabled = false;
@@ -366,11 +355,13 @@ function resizeScreen(){
 	drawMap();
 }
 
-window.addEventListener("tf_fixed_frame_changed", drawMap);
+window.addEventListener("tf_fixed_frame_changed", () => {
+	if(!map_data) queueWorkerMsg(received_msg);
+	drawMap();
+});
 window.addEventListener("tf_changed", ()=>{
-	if(received_msg && received_msg.header.frame_id != tf.fixed_frame){
-		drawMap();
-	}
+	if(!map_data) queueWorkerMsg(received_msg);
+	else if(map_data.header.frame_id !== tf.fixed_frame) drawMap();
 });
 
 window.addEventListener("view_changed", drawMap);

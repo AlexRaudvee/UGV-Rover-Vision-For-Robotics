@@ -1,0 +1,23 @@
+{
+  "storage_profile": "maze_navigation",
+  "navbar": [
+    {"type": "settings", "id": "settings_default"},
+    {"type": "rosbridge", "id": "rosbridge_default"},
+    {"type": "map", "id": "maze_map"},
+    {"type": "map", "id": "maze_costmap"},
+    {"type": "scan", "id": "maze_scan"},
+    {"type": "path", "id": "maze_path"},
+    {"type": "robotmodel", "id": "maze_rover"},
+    {"type": "initialpose", "id": "maze_initial_pose"},
+    {"type": "simplegoal", "id": "maze_preview_goal"}
+  ],
+  "view": {"center": {"x": 0, "y": 0}, "scale": 80},
+  "settings_default": {"fixed_frame": "map", "background_color": "#333333"},
+  "maze_map": {"topic": "/map", "opacity": "1", "colour_scheme": 0, "throttle": 1000},
+  "maze_costmap": {"topic": "/local_costmap/costmap", "opacity": "0.35", "colour_scheme": 1, "throttle": 500},
+  "maze_scan": {"topic": "/scan_filtered", "opacity": "1", "thickness": "0.025", "color": "#ff3300", "throttle": 250},
+  "maze_path": {"topic": "/maze/path", "color": "#00bd53"},
+  "maze_rover": {"frame": "base_footprint", "sprite": "4wd", "length": 0.245},
+  "maze_initial_pose": {"topic": "/initialpose"},
+  "maze_preview_goal": {"topic": "/maze/goal"}
+}

@@ -84,7 +84,7 @@ document.getElementById("{uniqueID}_delete_persistent").addEventListener("click"
 	let del_ok = await confirm("Are you sure you want to delete your saved widget setup? This will refresh the page.");
 
 	if(del_ok){
-		localStorage.removeItem("settings");
+		settings.reset();
 		window.location.reload();
 	}
 

@@ -1,5 +1,7 @@
 const defaultConfigModule = await import(`${base_url}/default_widget_config`);
 const default_config = defaultConfigModule.default;
+const defaults = JSON.parse(default_config);
+const storageKey = defaults.storage_profile ? "settings:" + defaults.storage_profile : "settings";
 
 export function saveJsonToFile(data, filename) {
 	const jsonData = JSON.stringify(data, null, 2);
@@ -17,14 +19,13 @@ export function saveJsonToFile(data, filename) {
 export class Settings {
 
 	constructor() {
-		if (localStorage.hasOwnProperty("settings")) {
-			this.fromJSON(localStorage.getItem("settings"));
+		if (localStorage.getItem(storageKey) !== null) {
+			this.fromJSON(localStorage.getItem(storageKey));
 		}else{
 			this.fromJSON(default_config);
 		}
 		// Add newly supplied perception views to an existing saved dashboard.
 		// Keep the user's other widgets and each existing view's positioning.
-		const defaults = JSON.parse(default_config);
 		if (defaults.layout_version && this.layout_version !== defaults.layout_version) {
 			this.navbar = this.navbar || [];
 			for (const id of defaults.managed_widgets || []) {
@@ -53,7 +54,11 @@ export class Settings {
 	}
 
 	save() {
-		localStorage.setItem("settings", JSON.stringify(this));
+		localStorage.setItem(storageKey, JSON.stringify(this));
+	}
+
+	reset() {
+		localStorage.removeItem(storageKey);
 	}
 }
 
