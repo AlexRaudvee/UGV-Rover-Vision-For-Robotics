@@ -15,6 +15,6 @@ fi
 
 echo "Recording $out/$1 (Ctrl+C to stop)"
 ros2 bag record -o "$out/$1" --include-hidden-topics \
-    /amcl_pose /odom /odom/odom_raw /cmd_vel /goal_pose /plan /rosout /scan /tf /tf_static /map \
+    /amcl_pose /odom /odom_raw /cmd_vel /goal_pose /plan /rosout /scan /tf /tf_static /map \
     /navigate_to_pose/_action/status /navigate_to_pose/_action/feedback \
     /navigate_through_poses/_action/status /navigate_through_poses/_action/feedback

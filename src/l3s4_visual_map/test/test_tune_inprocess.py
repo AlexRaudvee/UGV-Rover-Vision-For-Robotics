@@ -39,7 +39,7 @@ def run(*argv):
 
 sys.argv_state = sys.argv[3]
 run('show')
-run('apply', 'progress', 'inflation', 'footprint', 'turning', 'localization')
+run('apply', 'progress', 'inflation', 'footprint', 'localization')
 run('set', 'amcl', 'update_min_a', '0.01')
 run('set', 'amcl', 'does_not_exist', '3')
 run('set', 'amcl', 'max_beams', '90')
@@ -52,8 +52,7 @@ print('\n===== values after restore', values)
 expected = {('amcl', 'update_min_a'): 0.2, ('amcl', 'max_beams'): 60, ('amcl', 'update_min_d'): 0.25,
             ('local_costmap', 'footprint'): '[]', ('local_costmap', 'inflation_layer.inflation_radius'): 0.55,
             ('global_costmap', 'inflation_layer.inflation_radius'): 0.3,
-            ('controller_server', 'progress_checker.movement_time_allowance'): 10.0,
-            ('controller_server', 'FollowPath.rotate_to_heading_angular_vel'): 1.8}
+            ('controller_server', 'progress_checker.movement_time_allowance'): 10.0}
 by_name = {n.get_name(): n for n in nodes}
 bad = [(k, by_name[k[0]].get_parameter(k[1]).value) for k, v in expected.items()
        if by_name[k[0]].get_parameter(k[1]).value != v]

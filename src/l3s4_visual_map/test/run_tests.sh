@@ -18,7 +18,7 @@ python3 "$tools/compare_maps.py" "$out/data/maze_1x.yaml" "$out/visual/maze_visu
 
 echo "== Trial report on a fake trial (15 s stuck at a corner)"
 python3 "$here/make_fake_trial.py" "$out/trials/fake_1"
-python3 "$tools/trial_report.py" "$out/visual/maze_visual.yaml" "$out/trials/fake_1"
+python3 "$tools/trial_report.py" "$out/trials/fake_1" --map "$out/visual/maze_visual.yaml"
 
 echo "== nav_tune.py against stand-in Nav2 nodes"
 python3 "$here/test_tune_inprocess.py" "$tools/nav_tune.py" "$here" "$out/tune_state" | grep -E "of [0-9] changes|FAIL|SKIP|RESTORE CHECK"

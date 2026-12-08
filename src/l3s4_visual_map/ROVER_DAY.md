@@ -55,7 +55,13 @@ Send the goals. At each corner, note what the rover does:
 | stops, then after ~10 s spins or backs up by itself | `progress` |
 | stops right next to the inner wall, won't turn | `footprint inflation` |
 | jitters back and forth, path in RViz keeps changing | `inflation` |
-| red live scan does not line up with the map walls in the turn | `turning localization` |
+| red live scan does not line up with the map walls in the turn | `localization` |
+
+What the assignment recording shows: commanded 0.5 rad/s, the rover turns at only about 0.11 rad/s on
+the spot (22%, the same in the gyro, `/odom` and the LiDAR odometry). A 90° turn takes about 14 s and a
+U-turn about 28 s. Nav2's default progress check gives up after 10 s, so `progress` is the first fix to
+try. Do not slow the turns down. Also make sure AMCL uses `/odom` (wheels + IMU, which matches the gyro)
+and not `/odom_raw` (wheels only, which overstates rotation 2.7×).
 
 **4. Apply one fix, then the same goals again:**
 ```bash
@@ -110,10 +116,15 @@ one corner before and after the fix.
 
 Run this in a terminal with ROS Humble sourced (WSL works):
 ```bash
-python3 src/l3s4_visual_map/trial_report.py runs/assignment3/maze_1x.yaml \
+python3 src/l3s4_visual_map/trial_report.py --map runs/assignment3/maze_1x.yaml \
     runs/assignment3/lab3_trials/corner_base runs/assignment3/lab3_trials/corner_progress \
     runs/assignment3/lab3_trials/corner_footprint
 ```
+Stuck spots are coloured by what the wheels were told to do:
+- **red:** commanded but not moving (blocked by a wall, or slipping)
+- **orange:** nothing commanded (the controller stopped by itself)
+
+This tells the rows of the table in step 3 apart.
 The output goes to `lab3_trials/reports/`:
 - `<trial>_map.png`: driven path, goals (green reached, red not), stuck spots (red circles), and Nav2's
   "failed to make progress" and recovery events
