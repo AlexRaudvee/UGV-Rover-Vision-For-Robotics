@@ -23,6 +23,8 @@ from .maze_route import blocked_cells, load_map, map_cell, search_grid
 
 
 SENSORS = {'/scan_filtered': LaserScan, '/odom_rf2o': Odometry, '/imu/estimation': Imu}
+HALF_LENGTH = 0.1225
+HALF_WIDTH = 0.1175
 
 
 class MazeDrive(Node):
@@ -35,6 +37,8 @@ class MazeDrive(Node):
         self.goal_handle = None
         self.retries = 0
         self.retry_timer = None
+        self.rerouting = None
+        self.current_path = None
         self.turn_gain = 1.0 if exploring else self.declare_parameter('turn_gain', 3.0).value
         self.max_turn = 0.40 if exploring else self.declare_parameter('max_turn', 1.0).value
         self.max_retries = 0 if exploring else self.declare_parameter('max_retries', 3).value
@@ -65,6 +69,13 @@ class MazeDrive(Node):
             self.initial_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 10)
             self.create_subscription(LaserScan, '/scan_filtered', lambda m: setattr(self, 'last_scan', m),
                                      qos_profile_sensor_data)
+            self.raw_scan = None
+            self.raw_scan_time = -math.inf
+            self.lidar_in_base = None
+            self.last_reroute = -math.inf
+            self.live_radius = self.declare_parameter('live_obstacle_radius', 0.15).value
+            self.create_subscription(LaserScan, '/scan', self.store_raw_scan, qos_profile_sensor_data)
+            self.create_timer(0.5, self.watch_route)
             self.create_subscription(PoseStamped, '/maze/goal', self.preview, 10)
             self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.initial_pose, 10)
             self.get_logger().info(f'Ready to preview {self.algorithm} routes on {map_file}')
@@ -75,6 +86,86 @@ class MazeDrive(Node):
             if -0.05 <= age <= 0.5:
                 self.sensor_times[topic] = time.monotonic() - max(age, 0)
         return received
+
+    def store_raw_scan(self, message):
+        self.raw_scan = message
+        self.raw_scan_time = time.monotonic()
+
+    def lidar_points_in_map(self, max_range):
+        scan = self.raw_scan
+        if scan is None or time.monotonic() - self.raw_scan_time > 0.5:
+            return None
+        try:
+            if self.lidar_in_base is None:
+                lidar = self.tf.lookup_transform('base_footprint', scan.header.frame_id, Time()).transform
+                self.lidar_in_base = (lidar.translation.x, lidar.translation.y, self.yaw_of(lidar.rotation))
+            base = self.tf.lookup_transform('map', 'base_footprint', Time()).transform
+        except TransformException:
+            return None
+        lx, ly, lyaw = self.lidar_in_base
+        r = np.array(scan.ranges)
+        a = scan.angle_min + np.arange(len(r)) * scan.angle_increment
+        ok = np.isfinite(r) & (r > 0.02) & (r < max_range)
+        x = lx + r[ok] * np.cos(a[ok] + lyaw)
+        y = ly + r[ok] * np.sin(a[ok] + lyaw)
+        outside = (np.abs(x) > HALF_LENGTH) | (np.abs(y) > HALF_WIDTH)
+        x, y = x[outside], y[outside]
+        yaw = self.yaw_of(base.rotation)
+        return (base.translation.x + math.cos(yaw) * x - math.sin(yaw) * y,
+                base.translation.y + math.sin(yaw) * x + math.cos(yaw) * y,
+                base.translation.x, base.translation.y)
+
+    @staticmethod
+    def yaw_of(q):
+        return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+
+    def route_blocked(self):
+        seen = self.lidar_points_in_map(1.5)
+        if seen is None or self.current_path is None or len(self.current_path) < 2:
+            return None
+        mx, my, bx, by = seen
+        i = int(np.argmin(np.hypot(self.current_path[:, 0] - bx, self.current_path[:, 1] - by)))
+        ahead = self.current_path[i:i + 20]
+        if len(ahead) < 2 or len(mx) == 0:
+            return None
+        d = np.min(np.hypot(mx[:, None] - ahead[None, :, 0], my[:, None] - ahead[None, :, 1]), axis=1)
+        near = d < 0.12
+        if near.sum() < 4:
+            return None
+        return f'{int(near.sum())} lidar points within 12 cm of the next metre of the route'
+
+    def live_blocked(self):
+        seen = self.lidar_points_in_map(2.5)
+        if seen is None:
+            return None
+        mx, my, _, _ = seen
+        grid = np.zeros(self.blocked.shape, bool)
+        for px, py in zip(mx, my):
+            try:
+                grid[map_cell((px, py), grid.shape, self.resolution, self.origin)] = True
+            except ValueError:
+                pass
+        r = int(math.ceil(self.live_radius / self.resolution))
+        yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+        return ndimage.binary_dilation(grid, structure=(xx ** 2 + yy ** 2) <= r * r)
+
+    def watch_route(self):
+        if not (self.driving and self.goal_handle is not None) or self.rerouting is not None:
+            return
+        if time.monotonic() - self.last_reroute < 3.0:
+            return
+        reason = self.route_blocked()
+        if reason is None:
+            return
+        self.last_reroute = time.monotonic()
+        try:
+            path = self.plan(self.goal, live=True)
+        except ValueError as exc:
+            self.get_logger().warning(f'Obstacle on the route ({reason}) but no way around it: {exc}. Keeping the route.')
+            return
+        self.get_logger().info(f'Obstacle on the route ({reason}): switching to a new path around it')
+        self.rerouting = path
+        self.goal_handle.cancel_goal_async()
 
     def stale_sensors(self):
         now = time.monotonic()
@@ -116,7 +207,7 @@ class MazeDrive(Node):
             raise ValueError('The map-to-rover transform is stale')
         return transform.transform
 
-    def plan(self, goal):
+    def plan(self, goal, live=False):
         pose = self.current_pose().translation
         if goal.header.frame_id != 'map':
             raise ValueError('Set the Vizanti fixed frame to map')
@@ -128,7 +219,16 @@ class MazeDrive(Node):
         end = map_cell((target.x, target.y), self.blocked.shape, self.resolution, self.origin)
         if self.blocked[start] or self.blocked[end]:
             raise ValueError('Start or goal is occupied, unknown or too close to a wall')
-        cells, _ = search_grid(self.blocked, start, end, self.algorithm)
+        blocked = self.blocked
+        if live:
+            seen = self.live_blocked()
+            if seen is None:
+                raise ValueError('no fresh lidar scan')
+            blocked = blocked | seen
+            blocked[start] = False
+            if blocked[end]:
+                raise ValueError('the goal is next to something the lidar sees')
+        cells, _ = search_grid(blocked, start, end, self.algorithm)
         if len(cells) < 2:
             raise ValueError('No route to a different cell with footprint clearance')
         return self.path_message(cells, yaw)
@@ -201,6 +301,7 @@ class MazeDrive(Node):
         self.retry_timer = self.create_timer(1.0, self.replan)
 
     def follow(self, path):
+        self.current_path = np.array([[p.pose.position.x, p.pose.position.y] for p in path.poses])
         self.path_pub.publish(path)
         self.busy = True
         self.driving = True
@@ -217,6 +318,12 @@ class MazeDrive(Node):
 
     def result(self, future):
         status = future.result().status
+        if self.rerouting is not None:
+            path, self.rerouting = self.rerouting, None
+            if self.driving and status != GoalStatus.STATUS_SUCCEEDED:
+                self.goal_handle = None
+                self.follow(path)
+                return
         if status == GoalStatus.STATUS_ABORTED and self.driving and self.retries < self.max_retries:
             self.retries += 1
             self.goal_handle = None
@@ -324,6 +431,7 @@ class MazeDrive(Node):
         self.get_logger().info(message)
 
     def cancel(self):
+        self.rerouting = None
         if self.busy and self.driving and self.goal_handle is not None:
             self.goal_handle.cancel_goal_async()
         self.driving = False
