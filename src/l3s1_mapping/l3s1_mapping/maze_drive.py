@@ -13,6 +13,8 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.time import Time
+import numpy as np
+from scipy import ndimage
 from sensor_msgs.msg import Imu, LaserScan
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -31,6 +33,11 @@ class MazeDrive(Node):
         self.busy = False
         self.driving = False
         self.goal_handle = None
+        self.retries = 0
+        self.retry_timer = None
+        self.turn_gain = 1.0 if exploring else self.declare_parameter('turn_gain', 3.0).value
+        self.max_turn = 0.40 if exploring else self.declare_parameter('max_turn', 1.0).value
+        self.max_retries = 0 if exploring else self.declare_parameter('max_retries', 3).value
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
         self.controller = ActionClient(self, FollowPath, '/follow_path')
@@ -49,8 +56,15 @@ class MazeDrive(Node):
             radius = self.declare_parameter('planning_radius', 0.18).value
             if self.algorithm not in ('astar', 'dijkstra') or not math.isfinite(radius) or radius <= 0:
                 raise ValueError('Choose astar or dijkstra and a positive planning radius')
-            _, free, self.resolution, self.origin = load_map(Path(map_file))
+            pixels, free, self.resolution, self.origin = load_map(Path(map_file))
             self.blocked = blocked_cells(free, self.resolution, radius)
+            self.wall_dist = ndimage.distance_transform_edt(pixels[::-1] >= 100) * self.resolution
+            self.last_scan = None
+            self.skip_initial_pose = False
+            self.pose_timer = None
+            self.initial_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 10)
+            self.create_subscription(LaserScan, '/scan_filtered', lambda m: setattr(self, 'last_scan', m),
+                                     qos_profile_sensor_data)
             self.create_subscription(PoseStamped, '/maze/goal', self.preview, 10)
             self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.initial_pose, 10)
             self.get_logger().info(f'Ready to preview {self.algorithm} routes on {map_file}')
@@ -67,9 +81,22 @@ class MazeDrive(Node):
         return [topic for topic in SENSORS if now - self.sensor_times.get(topic, -math.inf) >= 0.6]
 
     def initial_pose(self, _message):
+        if self.skip_initial_pose:
+            self.skip_initial_pose = False
+            return
         self.goal = None
         self.clear_path()
         self.cancel()
+        if hasattr(self, 'pose_timer'):
+            if self.pose_timer is not None:
+                self.destroy_timer(self.pose_timer)
+            self.pose_timer = self.create_timer(1.0, self.refine_after_arrow)
+
+    def refine_after_arrow(self):
+        self.destroy_timer(self.pose_timer)
+        self.pose_timer = None
+        if not self.refine_pose(0.50, math.radians(25)):
+            self.get_logger().warning('Set the green arrow again, closer to where the rover really is.')
 
     def clear_path(self):
         path = PathMessage()
@@ -151,14 +178,27 @@ class MazeDrive(Node):
             response.message = 'Wait for Nav2, finish or stop any active route, and preview a valid goal'
             return response
         try:
-            path = self.plan(self.goal)
+            self.plan(self.goal)
         except ValueError as exc:
             response.message = str(exc)
             return response
-        self.follow(path)
+        self.retries = 0
+        self.busy = self.driving = True
+        self.retry_timer = self.create_timer(0.1, self.start_checked)
         response.success = True
-        response.message = 'Sent the Lab 3 route to Nav2 FollowPath'
+        response.message = 'Checking the position against the lidar, then sending the route to Nav2 FollowPath'
         return response
+
+    def start_checked(self):
+        self.destroy_timer(self.retry_timer)
+        self.retry_timer = None
+        if not self.driving:
+            self.finish('Route canceled')
+            return
+        if not self.refine_pose(0.50, math.radians(25)):
+            self.finish('Not started: the lidar does not match the map here. Set the green arrow again, closer to the rover.')
+            return
+        self.retry_timer = self.create_timer(1.0, self.replan)
 
     def follow(self, path):
         self.path_pub.publish(path)
@@ -177,11 +217,105 @@ class MazeDrive(Node):
 
     def result(self, future):
         status = future.result().status
+        if status == GoalStatus.STATUS_ABORTED and self.driving and self.retries < self.max_retries:
+            self.retries += 1
+            self.goal_handle = None
+            self.velocity_pub.publish(Twist())
+            self.get_logger().warning(
+                f'Nav2 aborted the route. Retry {self.retries} of {self.max_retries} in 2 s from the current pose')
+            self.retry_timer = self.create_timer(2.0, self.retry)
+            return
         self.finish({
             GoalStatus.STATUS_SUCCEEDED: 'Goal reached',
             GoalStatus.STATUS_CANCELED: 'Route canceled',
             GoalStatus.STATUS_ABORTED: 'Nav2 aborted the route. Check the controller and costmap.',
         }.get(status, f'Nav2 ended the route with status {status}'))
+
+    def retry(self):
+        self.destroy_timer(self.retry_timer)
+        self.retry_timer = None
+        if not self.driving:
+            self.finish('Route canceled')
+            return
+        self.refine_pose()
+        self.retry_timer = self.create_timer(1.0, self.replan)
+
+    def replan(self):
+        self.destroy_timer(self.retry_timer)
+        self.retry_timer = None
+        if not self.driving:
+            self.finish('Route canceled')
+            return
+        try:
+            path = self.plan(self.goal)
+        except ValueError as exc:
+            self.finish(f'Could not plan the route: {exc}')
+            return
+        self.follow(path)
+
+    def refine_pose(self, span=0.30, tspan=math.radians(15)):
+        scan = self.last_scan
+        try:
+            base = self.tf.lookup_transform('map', 'base_footprint', Time()).transform
+            lidar = self.tf.lookup_transform('base_footprint', scan.header.frame_id, Time()).transform
+        except (TransformException, AttributeError):
+            self.get_logger().warning('Position check skipped: no scan or transform')
+            return False
+
+        def yaw_of(q):
+            return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        bx, by, byaw = base.translation.x, base.translation.y, yaw_of(base.rotation)
+        lyaw = yaw_of(lidar.rotation)
+        r = np.array(scan.ranges)
+        a = scan.angle_min + np.arange(len(r)) * scan.angle_increment
+        ok = np.isfinite(r) & (r > scan.range_min) & (r < min(scan.range_max, 6.0))
+        px = lidar.translation.x + r[ok] * np.cos(a[ok] + lyaw)
+        py = lidar.translation.y + r[ok] * np.sin(a[ok] + lyaw)
+        ox, oy = self.origin[0], self.origin[1]
+        h, w = self.wall_dist.shape
+
+        def score(x, y, t):
+            x, y, t = x[:, None], y[:, None], t[:, None]
+            c = np.clip(((x + np.cos(t) * px - np.sin(t) * py - ox) / self.resolution).astype(int), 0, w - 1)
+            rr = np.clip(((y + np.sin(t) * px + np.cos(t) * py - oy) / self.resolution).astype(int), 0, h - 1)
+            d = self.wall_dist[rr, c]
+            return np.minimum(d, 0.2).mean(axis=1), (d < 0.10).mean(axis=1)
+
+        def search(cx, cy, ct, span, step, tspan, tstep):
+            g = np.arange(-span, span + 1e-9, step)
+            gt = np.arange(-tspan, tspan + 1e-9, tstep)
+            x, y, t = (v.ravel() for v in np.meshgrid(cx + g, cy + g, ct + gt, indexing='ij'))
+            i = int(np.argmin(score(x, y, t)[0]))
+            return x[i], y[i], t[i]
+        x, y, t = search(bx, by, byaw, span, 0.05, tspan, math.radians(2.5))
+        x, y, t = search(x, y, t, 0.05, 0.01, math.radians(2.5), math.radians(0.5))
+        before = score(np.array([bx]), np.array([by]), np.array([byaw]))[1][0]
+        after = score(np.array([x]), np.array([y]), np.array([t]))[1][0]
+        moved, turned = math.hypot(x - bx, y - by), math.degrees(t - byaw)
+        at_edge = (abs(x - bx) > 0.9 * span or abs(y - by) > 0.9 * span
+                   or abs(math.radians(turned)) > 0.9 * tspan)
+        if after < 0.8 or at_edge:
+            self.get_logger().warning(
+                f'Position check: no reliable match ({before * 100:.0f}% of lidar on walls now, best {after * 100:.0f}% '
+                f'at {moved * 100:.0f} cm / {turned:+.0f} deg away). Position left unchanged.')
+            return False
+        if moved < 0.02 and abs(turned) < 1.0:
+            self.get_logger().info(f'Position check: kept ({before * 100:.0f}% of lidar on walls)')
+            return True
+        msg = PoseWithCovarianceStamped()
+        msg.header.frame_id = 'map'
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.pose.pose.position.x, msg.pose.pose.position.y = float(x), float(y)
+        msg.pose.pose.orientation.z, msg.pose.pose.orientation.w = math.sin(t / 2), math.cos(t / 2)
+        cov = [0.0] * 36
+        cov[0] = cov[7] = 0.03 ** 2
+        cov[35] = math.radians(2) ** 2
+        msg.pose.covariance = cov
+        self.skip_initial_pose = True
+        self.initial_pub.publish(msg)
+        self.get_logger().info(f'Position refined: moved {moved * 100:.0f} cm, turned {turned:+.1f} deg, '
+                               f'lidar on walls {before * 100:.0f}% -> {after * 100:.0f}%')
+        return True
 
     def finish(self, message):
         self.driving = self.busy = False
@@ -209,11 +343,11 @@ class MazeDrive(Node):
     def forward_velocity(self, command):
         if not (self.driving and self.goal_handle is not None) or self.stale_sensors():
             return
-        linear, angular = command.linear.x, command.angular.z
+        linear, angular = command.linear.x, command.angular.z * self.turn_gain
         if not (math.isfinite(linear) and math.isfinite(angular)):
             self.cancel()
             return
-        scale = max(1.0, abs(linear) / 0.10, abs(angular) / 0.40)
+        scale = max(1.0, abs(linear) / 0.10, abs(angular) / self.max_turn)
         out = Twist()
         out.linear.x = linear / scale
         out.angular.z = angular / scale
