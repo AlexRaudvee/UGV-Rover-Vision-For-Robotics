@@ -1,27 +1,8 @@
-let canvas = undefined
-
 self.addEventListener('message', function(event) {
 
-    if(event.data.canvas){
-        canvas = event.data.canvas;
-        return;
-    }
+    const {map, data, colour_scheme} = event.data;
+    const map_img = new ImageData(map.info.width, map.info.height);
 
-    const msg = event.data.map_msg;
-    const colour_scheme = event.data.colour_scheme;
-
-    const width = msg.info.width;
-    const height = msg.info.height;
-
-    canvas.width = width;
-    canvas.height = height;
-
-    const mapctx = canvas.getContext('2d', { colorSpace: 'srgb' });
-    
-    const data = msg.data;
-    
-    let map_img = mapctx.createImageData(width, height);
-    
     if(colour_scheme == "costmap")
     {
         // Iterate through the data array and set the canvas pixel colors
@@ -83,8 +64,6 @@ self.addEventListener('message', function(event) {
         }
     }
 
-    //mapctx.putImageData(map_img, 0, 0);
-
-    self.postMessage({image: map_img});
+    self.postMessage({image: map_img, map});
 
 }, false);

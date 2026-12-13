@@ -1,0 +1,19 @@
+{
+  "storage_profile": "maze_mapping",
+  "navbar": [
+    {"type": "settings", "id": "settings_default"},
+    {"type": "rosbridge", "id": "rosbridge_default"},
+    {"type": "map", "id": "maze_map"},
+    {"type": "scan", "id": "maze_scan"},
+    {"type": "robotmodel", "id": "maze_rover"},
+    {"type": "teleop", "id": "maze_joystick"}
+  ],
+  "view": {"center": {"x": 0, "y": 0}, "scale": 80},
+  "settings_default": {"fixed_frame": "map", "background_color": "#333333"},
+  "maze_map": {"topic": "/map", "opacity": "1", "colour_scheme": 0, "throttle": 1000},
+  "maze_scan": {"topic": "/scan_filtered", "opacity": "1", "thickness": "0.025", "color": "#ff3300", "throttle": 250},
+  "maze_rover": {"frame": "base_footprint", "sprite": "4wd", "length": 0.245},
+  "maze_joystick": {"topic": "/cmd_vel", "linear_velocity": 0.10, "angular_velocity": 0.30,
+                    "joy_offset_x": 0, "joy_offset_y": 0, "accel": 0.10,
+                    "invert_angular": true, "holonomic_swap": false}
+}

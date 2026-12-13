@@ -1,0 +1,59 @@
+rosbag2_bagfile_information:
+  compression_format: ''
+  compression_mode: ''
+  custom_data: null
+  duration:
+    nanoseconds: 308490013965
+  files:
+  - duration:
+      nanoseconds: 308490013965
+    message_count: 13211
+    path: var_loop_replay.db3
+    starting_time:
+      nanoseconds_since_epoch: 1796235399500000000
+  message_count: 13211
+  relative_file_paths:
+  - var_loop_replay.db3
+  ros_distro: rosbags
+  starting_time:
+    nanoseconds_since_epoch: 1796235399500000000
+  storage_identifier: sqlite3
+  topics_with_message_count:
+  - message_count: 10146
+    topic_metadata:
+      name: /tf
+      offered_qos_profiles: "- avoid_ros_namespace_conventions: false\n  deadline:
+        {nsec: 854775807, sec: 9223372036}\n  depth: 0\n  durability: 2\n  history:
+        3\n  lifespan: {nsec: 854775807, sec: 9223372036}\n  liveliness: 1\n  liveliness_lease_duration:
+        {nsec: 854775807, sec: 9223372036}\n  reliability: 1\n- avoid_ros_namespace_conventions:
+        false\n  deadline: {nsec: 854775807, sec: 9223372036}\n  depth: 0\n  durability:
+        2\n  history: 3\n  lifespan: {nsec: 854775807, sec: 9223372036}\n  liveliness:
+        1\n  liveliness_lease_duration: {nsec: 854775807, sec: 9223372036}\n  reliability:
+        1"
+      serialization_format: cdr
+      type: tf2_msgs/msg/TFMessage
+      type_description_hash: 
+        RIHS01_e369d0f05a23ae52508854b66f6aa0437f3449d652e8cbf22d5abe85d020f087
+  - message_count: 3064
+    topic_metadata:
+      name: /scan_filtered
+      offered_qos_profiles: "- avoid_ros_namespace_conventions: false\n  deadline:
+        {nsec: 854775807, sec: 9223372036}\n  depth: 0\n  durability: 2\n  history:
+        3\n  lifespan: {nsec: 854775807, sec: 9223372036}\n  liveliness: 1\n  liveliness_lease_duration:
+        {nsec: 854775807, sec: 9223372036}\n  reliability: 2"
+      serialization_format: cdr
+      type: sensor_msgs/msg/LaserScan
+      type_description_hash: 
+        RIHS01_64c191398013af96509d518dac71d5164f9382553fce5c1f8cca5be7924bd828
+  - message_count: 1
+    topic_metadata:
+      name: /tf_static
+      offered_qos_profiles: "- avoid_ros_namespace_conventions: false\n  deadline:
+        {nsec: 854775807, sec: 9223372036}\n  depth: 0\n  durability: 1\n  history:
+        3\n  lifespan: {nsec: 854775807, sec: 9223372036}\n  liveliness: 1\n  liveliness_lease_duration:
+        {nsec: 854775807, sec: 9223372036}\n  reliability: 1"
+      serialization_format: cdr
+      type: tf2_msgs/msg/TFMessage
+      type_description_hash: 
+        RIHS01_e369d0f05a23ae52508854b66f6aa0437f3449d652e8cbf22d5abe85d020f087
+  version: 8

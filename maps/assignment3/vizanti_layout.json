@@ -1,0 +1,15 @@
+{
+  "navbar": [
+    {"type": "settings", "id": "settings_default"},
+    {"type": "rosbridge", "id": "rosbridge_default"},
+    {"type": "map", "id": "maze_map"},
+    {"type": "scan", "id": "laser_scan"},
+    {"type": "initialpose", "id": "initial_pose"},
+    {"type": "tf", "id": "tf_default"}
+  ],
+  "view": {"center": {"x": 0, "y": 0}, "scale": 50},
+  "settings_default": {"fixed_frame": "map", "background_color": "#333333"},
+  "maze_map": {"topic": "/map", "opacity": "1", "colour_scheme": 0, "throttle": "1000", "use_timestamp": false},
+  "laser_scan": {"topic": "/scan", "opacity": "1", "thickness": "0.03", "color": "#ff1100", "throttle": "300"},
+  "initial_pose": {"topic": "/initialpose"}
+}

@@ -1,0 +1,45 @@
+# Nav2 settings for the bonus planning runs (same costmap as the Session 2 NavFn comparison).
+# nav2_planning.sh replaces LIDAR_YAML with the first map to load; later maps are
+# switched with the /map_server/load_map service.
+map_server:
+  ros__parameters:
+    yaml_filename: LIDAR_YAML
+    topic_name: map
+    frame_id: map
+planner_server:
+  ros__parameters:
+    expected_planner_frequency: 1.0
+    planner_plugins: [GridBased, AllowUnknown]
+    GridBased:            # known free cells only
+      plugin: nav2_navfn_planner/NavfnPlanner
+      tolerance: 0.0
+      use_astar: false
+      allow_unknown: false
+    AllowUnknown:         # may cross unknown cells, as an exploring robot would
+      plugin: nav2_navfn_planner/NavfnPlanner
+      tolerance: 0.0
+      use_astar: false
+      allow_unknown: true
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      global_frame: map
+      robot_base_frame: base_footprint
+      robot_radius: 0.170
+      resolution: 0.05
+      track_unknown_space: true
+      update_frequency: 2.0
+      publish_frequency: 2.0
+      always_send_full_costmap: true
+      plugins: [static_layer, inflation_layer]
+      static_layer:
+        plugin: nav2_costmap_2d::StaticLayer
+        map_subscribe_transient_local: true
+      inflation_layer:
+        plugin: nav2_costmap_2d::InflationLayer
+        inflation_radius: 0.30
+        cost_scaling_factor: 3.0
+lifecycle_manager_bonus:
+  ros__parameters:
+    autostart: true
+    node_names: [map_server, planner_server]
